@@ -852,8 +852,8 @@ hobj_t* ReadClassRecursive( tokenstream_t *ts )
 	// begin new class
 	
 	GetToken( ts );
-	if ( strcmp( ts->token, "obj" ) )
-		Error( "ReadClass: expected 'class' token.\n" );
+	if ( strcmp( ts->token, "obj" ) && strcmp( ts->token, "class" ) )
+		Error( "ReadClass: expected 'obj' or 'class' token.\n" );
 //	printf( "%s\n", ts->token ); getchar();
 
 	// get type
@@ -883,7 +883,7 @@ hobj_t* ReadClassRecursive( tokenstream_t *ts )
 		if ( ts->token[0] == '}' )
 			break; // finish class
 
-		if ( !strcmp( ts->token, "obj" ) )
+		if ( !strcmp( ts->token, "obj" ) || !strcmp( ts->token, "class" ) )
 		{			
 			KeepToken( ts );
 			hobj = ReadClassRecursive( ts );
@@ -956,8 +956,8 @@ hobj_t* ReadClassRecursive( tokenstream_t *ts )
 	// begin new class
 	
 	GetToken( ts );
-	if ( strcmp( ts->token, "obj" ) )
-		Error( "ReadClass: expected 'class' token.\n" );
+	if ( strcmp( ts->token, "obj" ) && strcmp( ts->token, "class" ) )
+		Error( "ReadClass: expected 'obj' or 'class' token.\n" );
 //	printf( "%s\n", ts->token ); getchar();
 
 	// get type
@@ -987,7 +987,7 @@ hobj_t* ReadClassRecursive( tokenstream_t *ts )
 		if ( ts->token[0] == '}' )
 			break; // finish class
 
-		if ( !strcmp( ts->token, "obj" ) )
+		if ( !strcmp( ts->token, "obj" ) || !strcmp( ts->token, "class" ) )
 		{			
 			KeepToken( ts );
 			hobj = ReadClassRecursive( ts );
@@ -1051,9 +1051,9 @@ hobj_t* ReadClass( tokenstream_t *ts )
 	hobj_t	*root;
 
 	GetToken( ts );
-	if ( strcmp( ts->token, "obj" ) )
+	if ( strcmp( ts->token, "obj" ) && strcmp( ts->token, "class" ) )
 	{
-		printf( "ReadClass: expected 'obj' token. got '%s'.\n", ts->token );
+		printf( "ReadClass: expected 'obj' or 'class' token. got '%s'.\n", ts->token );
 		return NULL;
 	}
 
