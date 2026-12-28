@@ -728,6 +728,25 @@ class WireProject:
             [("VEC3D", "dir", f"{d[0]:.3f} {d[1]:.3f} {d[2]:.3f}")],
         )
 
+    def add_item(
+        self,
+        origin: Vec3,
+        style: str = "health",
+        respawn: Optional[float] = None,
+    ) -> Archetype:
+        """Add a pickup/powerup item archetype.
+
+        Supported styles:
+          health, megahealth, armor, quad, shells, rocket, rlaunch, shotgun,
+          chainsaw, key_red, key_blue, key_yellow.
+        Set respawn=0.0 for one-shot single-player pickups, or positive seconds
+        for arena respawn (omit to use engine defaults per item type).
+        """
+        pairs: List[Tuple[str, str, str]] = [("STRING", "style", style)]
+        if respawn is not None:
+            pairs.append(("FLOAT", "respawn", f"{respawn:.2f}"))
+        return self.add_archetype("item", origin, pairs)
+
     def add_light(
         self,
         origin: Vec3,

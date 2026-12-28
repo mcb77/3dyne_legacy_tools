@@ -116,6 +116,25 @@ def build_demo_arena() -> WireProject:
     proj.add_light((0, 136, 448), value=160, color=(1.0, 0.85, 0.7))
     proj.add_light((0, 180, 672), value=280, color=(1.0, 0.8, 0.5))
 
+    # Powerups & Pickups showcase (origins placed ~28-36 units above floor/pedestal)
+    # Hero Quad Damage hovering above the north shrine pedestal!
+    proj.add_item((0, 68, 672), style="quad")
+    # Megahealth hovering over the center of the lava-pit bridge!
+    proj.add_item((0, 34, 0), style="megahealth")
+    # Green Combat Armor on the raised south balcony (right in front of player spawn)
+    proj.add_item((-128, 130, -304), style="armor")
+    # Medkits flanking the main arena floor
+    proj.add_item((-288, 30, 0), style="health")
+    proj.add_item((288, 30, 0), style="health")
+    # Ammo & Weapon pickups
+    proj.add_item((128, 130, -304), style="shells")
+    proj.add_item((-288, 30, 256), style="rocket")
+    proj.add_item((288, 30, 256), style="shotgun")
+    # Three security keycards (one-shot by default) placed around the arena
+    proj.add_item((-192, 30, 672), style="key_red")
+    proj.add_item((192, 30, 672), style="key_blue")
+    proj.add_item((0, 130, -256), style="key_yellow")
+
     return proj
 
 
