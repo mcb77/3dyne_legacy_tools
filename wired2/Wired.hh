@@ -41,18 +41,21 @@
 #include <stdarg.h>
 #include <unistd.h>
 
-#include <qwidget.h>
-#include <qbutton.h>
-#include <qpushbutton.h>
-#include <qpopupmenu.h>
-#include <qdir.h>
-#include <qkeycode.h>
-#include <qcombobox.h>
-#include <qaccel.h>
-#include <qpixmap.h>
-#include <qlabel.h>
-#include <qtimer.h>
-#include <qsplitter.h>
+#include <QWidget>
+#include <QAbstractButton>
+#include <QPushButton>
+#include <QMenu>
+#include <QDir>
+#include <QComboBox>
+#include <QShortcut>
+#include <QList>
+#include <QPixmap>
+#include <QLabel>
+#include <QTimer>
+#include <QSplitter>
+#include <QPaintEvent>
+#include <QResizeEvent>
+#include <QCloseEvent>
 
 #include "VecMath.hh"
 
@@ -170,11 +173,12 @@ class Wired : public QWidget
 	Q_OBJECT
 
 public:
-	Wired( QWidget* parent = NULL, char* name = NULL );
+	Wired( QWidget* parent = NULL, const char* name = NULL );
 	virtual ~Wired();
 
 	void		updateViews( void );
 	void		redrawViews( void );
+	void		scheduleRedraw( void );
 
 	void		layoutChanged( void );
 	void		zoomChanged( void );
@@ -210,10 +214,12 @@ public:
 	void		WOSQuit();
 
 protected:
-	virtual void	resizeEvent ( QResizeEvent * );
-	virtual void	paintEvent ( QPaintEvent * );
+	void	resizeEvent ( QResizeEvent * ) override;
+	void	paintEvent ( QPaintEvent * ) override;
+	void	closeEvent ( QCloseEvent * ) override;
 
 private:
+	void		addAccelKey( int keycomb );
 	//
 	// actions
 	//
@@ -334,20 +340,21 @@ private slots:
 	void		paintArchetypeFromLinks( arche_t *a );
 
 	void		autoSaveSlot();
+	void		deferredRedrawSlot();
 
 private:
 	// GUI
 	QPushButton	*qpb_file;
 	QPushButton	*qpb_save;
 
-	QPopupMenu	*qpm_filepopup;
+	QMenu		*qpm_filepopup;
 	QComboBox	*qcb_zoom;
 	QLabel		*qlb_zoom;
 	QComboBox	*qcb_grid;
 	QLabel		*qlb_grid;
 	QComboBox	*qcb_rotstep;
 	QLabel		*qlb_comment;
-	QAccel*		accel;
+	QList<QShortcut*>	shortcuts;
 	char		wirename[256];
 	char		prodir[256];
 	char		outdir[256];
@@ -363,6 +370,7 @@ private:
 	QColor		*qc_brushdeco; // shifted
 	QColor		*qc_arche;
 	QTimer		*qt_paintthread;
+	QTimer		*qt_redraw;
 	brush_t		*ptbrush;
 
 	enum { UPDATE_START, UPDATE_NORMAL, UPDATE_SPECIAL, UPDATE_SELECT, UPDATE_FINISH } updatestate;

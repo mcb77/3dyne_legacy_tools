@@ -60,7 +60,7 @@ class MoveTool : public QObject
 	Q_OBJECT
 
 public:
-	MoveTool( QObject* parent = NULL, char* name = NULL );
+	MoveTool( QObject* parent = NULL, const char* name = NULL );
 	~MoveTool();
 
 private:

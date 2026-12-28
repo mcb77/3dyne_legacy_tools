@@ -34,13 +34,18 @@
 #ifndef __TEXTUREDLG_HH_INCLUDED
 #define __TEXTUREDLG_HH_INCLUDED
 
-#include <qdialog.h>
-#include <qtabdialog.h>
-#include <qgridview.h>
-#include <qcombobox.h>
-#include <qfont.h>
+#include <QDialog>
+#include <QScrollArea>
+#include <QComboBox>
+#include <QFont>
+#include <QPixmap>
+#include <QPainter>
+#include <QMouseEvent>
+#include <QPaintEvent>
+#include <QResizeEvent>
 
 class TextureBrowser;
+class TDPage;
 
 #include "Wired.hh"
 #include "arr.h"
@@ -66,7 +71,7 @@ public:
 	int		origx, origy;
 };
 
-class TDPage : public QGridView
+class TDPage : public QScrollArea
 {
 	Q_OBJECT
 public:
@@ -76,20 +81,37 @@ public:
 	void highlightEntry( char* );
 	char* pageName();
 
-protected:
+	int numCols() const { return colnum; }
+	int numRows() const { return rownum; }
+	int cellWidth() const { return cellw; }
+	int cellHeight() const { return cellh; }
+	void setNumCols( int c );
+	void setNumRows( int r );
+	void setCellWidth( int w );
+	void setCellHeight( int h );
+	int rowAt( int y ) const;
+	int columnAt( int x ) const;
+	void updateCell( int row, int col );
+	void ensureCellVisible( int row, int col );
+
 	void paintCell( QPainter*, int, int );
-	void mousePressEvent( QMouseEvent* );
-	void mouseReleaseEvent( QMouseEvent* );
-	void mouseDoubleClickEvent( QMouseEvent* );
+	void handleMousePress( QMouseEvent* );
+	void handleMouseRelease( QMouseEvent* );
+	void handleMouseDoubleClick( QMouseEvent* );
 
 private:
+	void updateCanvasSize();
 	int indexOf( int, int );
+	QWidget*	canvas;
 	char		myname[256];
 	int		entrycount;
 	int		curcol;
 	int		currow;
 	int		actrow, actcol;
 	int		colnum;
+	int		rownum;
+	int		cellw;
+	int		cellh;
 	pal_t*		pal;
 	PageEntry*	entries[1000];
 

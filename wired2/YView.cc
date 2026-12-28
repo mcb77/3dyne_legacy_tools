@@ -39,18 +39,25 @@
 
 YView		*yview_i;
 
+static int yMouseState( const QMouseEvent *e, bool includeButton = false )
+{
+	int mods = static_cast<int>( e->modifiers() & ( Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier ) );
+	int btns = static_cast<int>( e->buttons() );
+	if ( includeButton )
+		btns |= static_cast<int>( e->button() );
+	return mods | btns;
+}
+
 // friends of YView
 
 void YStartDraw( void )
 {
-	yview_i->qp_draw->begin( yview_i );
-	yview_i->qp_draw->setClipRect( 0, 0, (int)yview_i->drawwidth, (int)yview_i->drawheight );
+	yview_i->startDraw();
 }
 
 void YEndDraw( void )
 {
-	yview_i->qp_draw->end();
-	yview_i->qc_drawcolor = NULL;
+	yview_i->endDraw();
 }
 
 void YColor( QColor *color )
@@ -139,8 +146,10 @@ void YDrawQPixmap( vec3d_t v, QPixmap *qpm, QColor *color )
 */                                                                              
 
 YView::YView( QWidget *parent, const char *name )
-	: QWidget( parent, name )
+	: QWidget( parent )
 {
+	if ( name )
+		setObjectName( name );
 
 	yview_i = this;
 
@@ -151,10 +160,14 @@ YView::YView( QWidget *parent, const char *name )
 	Vec2dInit( smax, 10, 10 );
 	scale = 1;
 	grid = 16;
+	drawwidth = 1;
+	drawheight = 1;
 
-	qpm_backscreen = new QPixmap();
+	qpm_screen = new QPixmap( 1, 1 );
+	qpm_screen->fill( QColor( 192, 192, 192 ) );
+	qpm_backscreen = new QPixmap( 1, 1 );
 
-	qsb_y = new QScrollBar( QScrollBar::Vertical, this );       	
+	qsb_y = new QScrollBar( Qt::Vertical, this );       	
 
 	qp_draw = new QPainter();
 	qc_drawcolor = NULL;
@@ -166,6 +179,8 @@ YView::~YView()
 {
 	delete qsb_y;
 	delete qp_draw;
+	delete qpm_screen;
+	delete qpm_backscreen;
 }
 
 void YView::setSuperBounds( vec2d_t min, vec2d_t max )
@@ -191,7 +206,8 @@ void YView::setZoom( float zoom, int pagestep, int linestep, int /*dragstep*/ )
 	scale = zoom;
 	
 	// set scroll bar steps
-	qsb_y->setSteps( linestep, pagestep );
+	qsb_y->setSingleStep( linestep );
+	qsb_y->setPageStep( pagestep );
 
 	setViewBounds();
 	drawSelf();
@@ -254,10 +270,15 @@ void YView::drawSelf( void )
 
 	v[0]=v[1]=0.0;
 
-	qp_draw->begin( this );
-	qp_draw->eraseRect( 0, 0, (int)drawwidth, (int)drawheight );
+	if ( qpm_screen->isNull() )
+		return;
+
+	qpm_screen->fill( QColor( 192, 192, 192 ) );
+	if ( !qp_draw->begin( qpm_screen ) )
+		return;
 
 	// draw origin
+	qp_draw->setPen( *colorblack_i );
 	vecWorld2Painter( v, v );
 	qp_draw->drawLine( (int) v[0], 0, (int) v[0], (int)drawheight );             
         qp_draw->drawLine( 0, (int) v[1], (int)drawwidth, (int) v[1] );	
@@ -289,17 +310,26 @@ void YView::drawSelf( void )
 	}
 	
 	qp_draw->end();
+	qc_drawcolor = NULL;
+	update();
 }
 
 
 void YView::screen2Back( void )
 {
-	bitBlt( qpm_backscreen, 0, 0, this, 0, 0, (int)drawwidth, (int)drawheight );
+	if ( !qpm_screen->isNull() )
+		*qpm_backscreen = qpm_screen->copy( 0, 0, qMax( 1, (int)drawwidth ), qMax( 1, (int)drawheight ) );
 }
 
 void YView::back2Screen( void )
 {
-	bitBlt( this, 0, 0, qpm_backscreen, 0, 0, (int)drawwidth, (int)drawheight );
+	if ( !qpm_backscreen->isNull() && !qpm_screen->isNull() )
+	{
+		QPainter p( qpm_screen );
+		p.drawPixmap( 0, 0, *qpm_backscreen );
+		p.end();
+		update();
+	}
 }
 
 
@@ -309,15 +339,21 @@ void YView::back2Screen( void )
 
 void YView::startDraw( void )
 {
-	qp_draw->begin( this );
-	qp_draw->setClipRect( 0, 0, (int)drawwidth, (int)drawheight );
-
+	if ( qpm_screen->isNull() )
+		return;
+	if ( !qp_draw->isActive() )
+	{
+		qp_draw->begin( qpm_screen );
+		qp_draw->setClipRect( 0, 0, (int)drawwidth, (int)drawheight );
+	}
 }
 
 void YView::endDraw( void )
 {
-	qp_draw->end();
+	if ( qp_draw->isActive() )
+		qp_draw->end();
 	qc_drawcolor = NULL;
+	update();
 }
 
 void YView::setColor( QColor *color )
@@ -539,20 +575,31 @@ void YView::setScrollBarRange( void )
 
 
 
+void YView::paintEvent( QPaintEvent * )
+{
+	QPainter p( this );
+	if ( qpm_screen && !qpm_screen->isNull() )
+		p.drawPixmap( 0, 0, *qpm_screen );
+}
+
 void YView::resizeEvent( QResizeEvent * )
 {
 	printf("YView::resizeEvent\n");
 
 	qsb_y->setGeometry( width()-16, 0, 16, height() );
 	
-	drawwidth = width()-16;
-	drawheight = height();
+	drawwidth = qMax( 1, width()-16 );
+	drawheight = qMax( 1, height() );
 
-	qpm_backscreen->resize( (int)drawwidth, (int)drawheight );
+	*qpm_screen = QPixmap( (int)drawwidth, (int)drawheight );
+	qpm_screen->fill( QColor( 192, 192, 192 ) );
+	*qpm_backscreen = QPixmap( (int)drawwidth, (int)drawheight );
 	
 	setViewBounds();
 	setScrollBarRange();
 	drawSelf();
+	if ( wired_i )
+		wired_i->scheduleRedraw();
 }
 
 
@@ -589,9 +636,9 @@ void YView::mousePressEvent( QMouseEvent *e )
 	int		ex, ey;
 	int		s;
 
-	ex = e->x();
-	ey = e->y();
-	s = e->state() | e->button(); // state enthaelt bei einem press-event nicht die taste
+	ex = (int)e->position().x();
+	ey = (int)e->position().y();
+	s = yMouseState( e, true );
 
 	pos[0] = ex;
 	pos[1] = ey;
@@ -609,9 +656,9 @@ void YView::mouseReleaseEvent( QMouseEvent *e )
 	vec2d_t		pos;
 	vec2d_t		snap;
 	
-	ex = e->x();
-	ey = e->y();
-	s = e->state();
+	ex = (int)e->position().x();
+	ey = (int)e->position().y();
+	s = yMouseState( e, true );
 	
 	pos[0] = ex;
 	pos[1] = ey;
@@ -629,9 +676,9 @@ void YView::mouseMoveEvent( QMouseEvent *e )
 	int		ex, ey;
 	int		s;
 
-	ex = e->x();
-	ey = e->y();
-	s = e->state();
+	ex = (int)e->position().x();
+	ey = (int)e->position().y();
+	s = yMouseState( e );
 
 	pos[0] = ex;
 	pos[1] = ey;
@@ -640,7 +687,7 @@ void YView::mouseMoveEvent( QMouseEvent *e )
 	emit yMouseEventSignal( 1, s, snap, pos );
 }
 
-void YView::enterEvent( QEvent * )
+void YView::enterEvent( QEnterEvent * )
 {
 	printf( "YView::enterEvent\n" );
 	wired_i->enableAccel();

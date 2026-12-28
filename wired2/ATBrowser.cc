@@ -51,15 +51,18 @@ ATBrowser	*atbrowser_i;
 */
 
 ATBrowser::ATBrowser( QWidget *parent, const char *name )
-	: QWidget( parent, name )
+	: QWidget( parent )
 {
+	if ( name )
+		setObjectName( name );
+
 	arche_t		*a;
 	kvpair_t	*p;
 
 	atbrowser_i = this;
 
 	qcb_attemplates = new QComboBox( this );
-	qlb_atcurrent = new QListBox( this );
+	qlb_atcurrent = new QListWidget( this );
 
 	ql_type = new QLabel( "Type:", this );
 	qle_type = new QLineEdit( this );
@@ -82,7 +85,7 @@ ATBrowser::ATBrowser( QWidget *parent, const char *name )
 	//
 
 	connect( qcb_attemplates, SIGNAL( activated( int ) ), this, SLOT( templateClickedSlot( int ) ) ); 
-	connect( qlb_atcurrent, SIGNAL( selected( int ) ), this, SLOT( listClickedSlot( int ) ) );
+	connect( qlb_atcurrent, SIGNAL( currentRowChanged( int ) ), this, SLOT( listClickedSlot( int ) ) );
 	connect( qpb_apply, SIGNAL( clicked() ), this, SLOT( applySlot() ) );
 	connect( qpb_delete, SIGNAL( clicked() ), this, SLOT( deleteSlot() ) );
 
@@ -98,7 +101,7 @@ ATBrowser::ATBrowser( QWidget *parent, const char *name )
 			continue;
 		}
 
-		qcb_attemplates->insertItem( p->value );
+		qcb_attemplates->addItem( p->value );
 	}
 	currenttemplate = templates;
 #endif
@@ -256,7 +259,7 @@ void ATBrowser::updateCurrent( void )
 	for ( p = currentarche->pairs; p ; p=p->next )
 	{
 		sprintf( text, "( %s ) \"%s\": \"%s\"", p->type, p->key, p->value );
-		qlb_atcurrent->insertItem( text );
+		qlb_atcurrent->addItem( text );
 	}
 }
 
@@ -272,20 +275,18 @@ void ATBrowser::setCurrentPair( kvpair_t *pair )
 
 void ATBrowser::applyCurrentPair( void )
 {
-	const char	*text;
-
 	if ( !currentarche )
 	{
 		wired_i->printComment( "no archetype selected. can't apply key." );
 		return;
 	}
 
-	text = qle_type->text();
-	strcpy( currentpair.type, text );
-	text = qle_key->text();
-	strcpy( currentpair.key, text );
-	text = qle_value->text();
-	strcpy( currentpair.value, text );
+	QByteArray type_ba = qle_type->text().toLatin1();
+	QByteArray key_ba = qle_key->text().toLatin1();
+	QByteArray value_ba = qle_value->text().toLatin1();
+	strcpy( currentpair.type, type_ba.constData() );
+	strcpy( currentpair.key, key_ba.constData() );
+	strcpy( currentpair.value, value_ba.constData() );
 
 	AT_SetPair( currentarche, currentpair.type, currentpair.key, currentpair.value );
 
@@ -295,22 +296,20 @@ void ATBrowser::applyCurrentPair( void )
 
 void ATBrowser::deleteCurrentPair( void )
 {
-	const char	*text;
-
 	if ( !currentarche )
 	{
 		wired_i->printComment( "no archetype selected" );
 		return;
 	}
 
-	text = qle_key->text();
-	if ( text[0]==0 )
+	QByteArray key_ba = qle_key->text().toLatin1();
+	if ( key_ba.isEmpty() )
 	{
 		wired_i->printComment( "no current pair" );
 		return;
 	}
 
-	AT_RemovePair( currentarche, (char*) text );
+	AT_RemovePair( currentarche, (char*) key_ba.constData() );
 
 	// update list box
 	updateCurrent();
@@ -374,14 +373,12 @@ void ATBrowser::getLinkFromCurrent( void )
 */
 void ATBrowser::setLinkOfCurrent( void )
 {
-	const char	*linkkey, *linkvalue;
-
 	printf( "ATBrowser::setLinkOfCurrent\n" );
 
-	linkkey = qle_linkkey->text();
-	linkvalue = qle_linkvalue->text();
+	QByteArray linkkey = qle_linkkey->text().toLatin1();
+	QByteArray linkvalue = qle_linkvalue->text().toLatin1();
 
-	if ( linkkey[0]==0 || linkvalue[0]==0 )
+	if ( linkkey.isEmpty() || linkvalue.isEmpty() )
 	{
 		wired_i->printComment( "current link is invalide" );
 		return;
@@ -393,7 +390,7 @@ void ATBrowser::setLinkOfCurrent( void )
 		return;
 	}
 
-	AT_SetPair( currentarche, "clsref", (char*) linkkey, (char*) linkvalue );
+	AT_SetPair( currentarche, "clsref", (char*) linkkey.constData(), (char*) linkvalue.constData() );
 	updateCurrent();
 }
 
@@ -447,6 +444,9 @@ void ATBrowser::listClickedSlot( int id )
 	int		i;
 	kvpair_t	*p;
 
+	if ( id < 0 )
+		return;
+
 	printf( "ATBrowser::listClickedSlot: id = %d\n", id );
 	
 	if ( !currentarche )
@@ -496,7 +496,7 @@ void ATBrowser::resizeEvent( QResizeEvent * )
 	qle_linkvalue->setGeometry( 150, 375, 150, 25 );
 }
 
-void ATBrowser::enterEvent( QEvent * )
+void ATBrowser::enterEvent( QEnterEvent * )
 {
 	printf( "ATBrowser::enterEvent\n" );
 //	wired_i->disableAccel();

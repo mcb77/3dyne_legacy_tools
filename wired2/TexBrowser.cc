@@ -33,11 +33,11 @@
 
 // TexBrowser.cc
 
-#include <qapplication.h>
-#include <qdir.h>
+#include <QApplication>
+#include <QDir>
 #include <stdlib.h>
-#include <qpainter.h>
-#include <qpixmap.h>
+#include <QPainter>
+#include <QPixmap>
 #include <string.h>
 #include <unistd.h>
 #include <assert.h> // fixme
@@ -46,10 +46,52 @@
 
 #include "cdb_service.h"
 #include "TexBrowser.hh"
-#include <qprogressdialog.h> 
+#include <QProgressDialog>
 #include "tga.h"
 
-#include "qwindowsstyle.h"
+namespace {
+class TDPageCanvas : public QWidget
+{
+public:
+	explicit TDPageCanvas( TDPage *owner ) : QWidget( owner ), page( owner ) {}
+
+protected:
+	void paintEvent( QPaintEvent *ev ) override
+	{
+		QPainter painter( this );
+		painter.fillRect( ev->rect(), Qt::black );
+
+		int cw = page->cellWidth();
+		int ch = page->cellHeight();
+		if ( cw <= 0 || ch <= 0 )
+			return;
+
+		int r0 = qMax( 0, ev->rect().top() / ch );
+		int r1 = qMin( page->numRows() - 1, ev->rect().bottom() / ch );
+		int c0 = qMax( 0, ev->rect().left() / cw );
+		int c1 = qMin( page->numCols() - 1, ev->rect().right() / cw );
+
+		for ( int r = r0; r <= r1; ++r )
+		{
+			for ( int c = c0; c <= c1; ++c )
+			{
+				painter.save();
+				painter.translate( c * cw, r * ch );
+				painter.setClipRect( 0, 0, cw, ch );
+				page->paintCell( &painter, r, c );
+				painter.restore();
+			}
+		}
+	}
+
+	void mousePressEvent( QMouseEvent *ev ) override { page->handleMousePress( ev ); }
+	void mouseReleaseEvent( QMouseEvent *ev ) override { page->handleMouseRelease( ev ); }
+	void mouseDoubleClickEvent( QMouseEvent *ev ) override { page->handleMouseDoubleClick( ev ); }
+
+private:
+	TDPage *page;
+};
+}
 
 #define PMWIDTH		( 64 )
 #define PMHEIGHT	( 64 )
@@ -63,14 +105,18 @@ static  QFont*	bfont;
 extern TexRes *texres_i;
 
 TextureBrowser::TextureBrowser( QWidget* parent, const char* name )
-	: QWidget( parent, name )
+	: QWidget( parent )
 {
+	if ( name )
+		setObjectName( name );
+
 	int	i;
 	//resize( 600, 440 );
 //	CDB_StartUp( 0 );
 	pagenum = 0;
-	setStyle( new QWindowsStyle() );
-	bfont = new QFont( "Helvetica", 10, QFont::Normal );	
+	bfont = new QFont( QApplication::font() );
+	bfont->setPointSize( 8 );
+	bfont->setBold( false );
 
 	memset( actident, 0, 255 );
 	for( i = 0; i < 100; i++ )
@@ -207,7 +253,7 @@ void TextureBrowser::readArrs()
 
 	u_list_iter_t	iter;
 	texident_t	*ident;
-	int	pagenum = 0;
+	pagenum = 0;
 	int	i;
 	
 	texres_i->initIdentListIter( &iter );
@@ -269,7 +315,7 @@ void TextureBrowser::readArrs()
 				pagelist[page].widget->show();
 			
 			strcpy( pagelist[page].name, type );
-			cbox->insertItem( type, page );
+			cbox->insertItem( page, type );
 			//pagelist[pagenum].widget->addEntry( arrname, ident_name );
 			connect( pagelist[page].widget, SIGNAL( acceptSignal() ), this, SLOT( acceptSlot()));
 			connect( pagelist[page].widget, SIGNAL( clickSignal() ), this, SLOT( clickSlot()));
@@ -297,7 +343,7 @@ char* TextureBrowser::setActIdent( char* arg_ident )
 	int	i;
 
 	assert( arg_ident );
-	ident = ( char* )malloc( strlen( arg_ident+1 ));
+	ident = ( char* )malloc( strlen( arg_ident ) + 1 );
 	assert( ident );
 	strcpy( ident, arg_ident );
 	
@@ -320,7 +366,7 @@ char* TextureBrowser::setActIdent( char* arg_ident )
 		{
 //			printf( "found page %i\n", i );
 			cboxActivatedSlot( i );
-			cbox->setCurrentItem( i );
+			cbox->setCurrentIndex( i );
 			pagelist[i].widget->highlightEntry( name );
 			break;
 		}
@@ -333,11 +379,12 @@ char* TextureBrowser::setActIdent( char* arg_ident )
 
 void TextureBrowser::cboxActivatedSlot( int index )
 {
-	if( index < 0 )
+	if( index < 0 || index >= pagenum || !pagelist[index].widget )
 		return;
 
 	//printf( "activated page %s\n", pagelist[index].name );
-	pagelist[oldindex].widget->hide();
+	if ( oldindex >= 0 && oldindex < pagenum && pagelist[oldindex].widget )
+		pagelist[oldindex].widget->hide();
 	pagelist[index].widget->show();
 	oldindex = index;
 }
@@ -366,8 +413,11 @@ void TextureBrowser::resizeEvent( QResizeEvent* event )
 }
 
 TDPage::TDPage( char* page_name, QWidget* parent, const char* name )
-	:QGridView( parent, name )
+	: QScrollArea( parent )
 {
+	if ( name )
+		setObjectName( name );
+
 	char*	pal_name;
 	FILE*	pal_handle;
 
@@ -375,10 +425,22 @@ TDPage::TDPage( char* page_name, QWidget* parent, const char* name )
 	currow = 0;
 	entrycount=0;
 	actrow = actcol = 0;
+	colnum = 4;
+	rownum = 1;
+	cellw = 72;
+	cellh = 81;
+	pal = NULL;
+	memset( entries, 0, sizeof( entries ) );
 
-	//setBackgroundMode( PaletteDark );
-	setBackgroundColor( black );
-//	setTableFlags( Tbl_autoVScrollBar | Tbl_autoHScrollBar /*| Tbl_smoothScrolling*/ );
+	canvas = new TDPageCanvas( this );
+	setWidget( canvas );
+	setWidgetResizable( false );
+	QPalette p = palette();
+	p.setColor( QPalette::Window, Qt::black );
+	setPalette( p );
+	viewport()->setAutoFillBackground( true );
+	viewport()->setPalette( p );
+
 	if( page_name == NULL )
 	{
 		printf( "page name is NULL\n" );
@@ -389,25 +451,82 @@ TDPage::TDPage( char* page_name, QWidget* parent, const char* name )
 		page_name[255] = '\0';
 
 	strcpy( myname, page_name );
-	colnum = 4;
-	setNumCols( colnum );
-//	printf( "colnum %d\n", colnum );
+	setNumCols( 4 );
 	setNumRows( 1 );
 	setCellWidth( 72 );
 	setCellHeight( 81 );
 	pal_name = CDB_GetString( "wired/default_pal" );
-	if( pal_name == NULL )
+	if( pal_name != NULL )
 	{
-		wired_i->WOSError( "cannot find key wired/default_pal in cdb. please add it.\n" );
+		pal_handle = fopen( pal_name, "rb" );
+		if( pal_handle != NULL )
+		{
+			pal = PAL_Read( pal_handle );
+			fclose( pal_handle );
+		}
+		else
+		{
+			printf( "WARNING: cannot open pal %s (ignored; TGA textures do not need pal)\n", pal_name );
+		}
 	}
-	pal_handle = fopen( pal_name, "rb" );
-	if( pal_handle == NULL )
-	{
-		wired_i->WOSError( "cannot open pal %s. check path\n", pal_name );
-	}
-	pal = PAL_Read( pal_handle );
+}
 
+void TDPage::updateCanvasSize()
+{
+	if ( canvas )
+		canvas->resize( qMax( 1, colnum * cellw ), qMax( 1, rownum * cellh ) );
+}
 
+void TDPage::setNumCols( int c )
+{
+	colnum = qMax( 1, c );
+	updateCanvasSize();
+}
+
+void TDPage::setNumRows( int r )
+{
+	rownum = qMax( 1, r );
+	updateCanvasSize();
+}
+
+void TDPage::setCellWidth( int w )
+{
+	cellw = qMax( 1, w );
+	updateCanvasSize();
+}
+
+void TDPage::setCellHeight( int h )
+{
+	cellh = qMax( 1, h );
+	updateCanvasSize();
+}
+
+int TDPage::rowAt( int y ) const
+{
+	if ( y < 0 || cellh <= 0 )
+		return -1;
+	int r = y / cellh;
+	return ( r < rownum ) ? r : -1;
+}
+
+int TDPage::columnAt( int x ) const
+{
+	if ( x < 0 || cellw <= 0 )
+		return -1;
+	int c = x / cellw;
+	return ( c < colnum ) ? c : -1;
+}
+
+void TDPage::updateCell( int row, int col )
+{
+	if ( canvas && row >= 0 && col >= 0 )
+		canvas->update( col * cellw, row * cellh, cellw, cellh );
+}
+
+void TDPage::ensureCellVisible( int row, int col )
+{
+	if ( row >= 0 && col >= 0 )
+		ensureVisible( col * cellw + cellw / 2, row * cellh + cellh / 2, cellw / 2, cellh / 2 );
 }
 
 TDPage::~TDPage()
@@ -449,34 +568,32 @@ void TDPage::paintCell( QPainter* painter, int row, int col )
 			return;
 		painter->drawPixmap( ( 72 - entries[indexOf( row, col )]->width)/2, (72- entries[indexOf( row, col )]->height )/2  , *entries[indexOf( row, col )]->pixmap );
 		if( !entries[indexOf( row, col )]->isanim )
-			painter->setPen( white );
+			painter->setPen( Qt::white );
 		else
-			painter->setPen( red );
+			painter->setPen( Qt::red );
 
 		sprintf( text, "%s"/* (%dx%d)"*/, entries[indexOf( row, col )]->myname/*, entries[indexOf( row, col )]->origx, entries[indexOf( row, col )]->origy*/ );
 		painter->setFont( *bfont ); 
-		painter->drawText( 1, 65, w - 2, h - 65, AlignCenter, text );
+		painter->drawText( 1, 65, w - 2, h - 65, Qt::AlignCenter, text );
 		if( ( row == actrow ) && ( col == actcol ))
 		{
-			painter->setPen( SolidLine );
-			painter->setPen( blue );
+			painter->setPen( QPen( Qt::blue, 1, Qt::SolidLine ) );
 			painter->drawRect( 0, 0, x2, y2 );
 		}
 	}
 }
 
-void TDPage::mousePressEvent( QMouseEvent* event )
+void TDPage::handleMousePress( QMouseEvent* event )
 {
 	int oldrow = actrow;
 	int oldcol = actcol;
 	
-	QPoint clickpos = event->pos();
-	QPoint globpos;
+	QPoint clickpos = event->position().toPoint();
 
 	actrow = rowAt( clickpos.y());
 	actcol = columnAt( clickpos.x());
 
-	if( ((actrow == currow) && (actcol >= curcol)) || (actrow == -1) )
+	if( ((actrow == currow) && (actcol >= curcol)) || (actrow == -1) || (actcol == -1) )
 		return;
 	
 	sprintf( actident, "%s/%s", myname, entries[indexOf( actrow, actcol )]->myname );
@@ -487,59 +604,9 @@ void TDPage::mousePressEvent( QMouseEvent* event )
 		updateCell( oldrow, oldcol );
 		updateCell( actrow, actcol );
 	}
-#if 0
-	if( event->button() == RightButton )
-	{
-		mag = new QWidget( NULL, NULL, WStyle_Customize | WStyle_Tool | WStyle_NoBorder );
-		mag->resize( entries[indexOf( actrow, actcol )]->origx, entries[indexOf( actrow, actcol )]->origy );
-		globpos = mapToGlobal( clickpos );
-		mag->show();
-		mag->move( globpos );
-		
-		painter = new QPainter();
-		painter->begin( mag );
-		//painter->drawPixmap( 0, 0, *entries[indexOf( actrow, actcol )]->pixmap );
-		arrhandle = fopen( entries[indexOf( actrow, actcol )]->arrname, "rb" );
-		if( arrhandle == NULL )
-		{
-			delete mag;
-			return;
-		}
-		arr = ARR_Read( arrhandle );
-		fclose( arrhandle );
-		if( arr == NULL )
-		{
-			delete mag;
-			fclose( arrhandle );
-			return;
-		}
-		for( iy = 0; iy < arr->size_y; iy++ )
-			for( ix = 0; ix < arr->size_x; ix++ )
-			{
-				col = *((unsigned short*)(&arr->data[(iy*arr->size_x+ix)*2]));
-				r = col >> 11;
-				r &= 31;
-				r <<= 3;
-				g = col >> 5;
-				g &= 63;
-				g <<=2;
-				b = col;
-				b &= 31;
-				b <<= 3;
-				
-				painter->setPen( QColor( r, g, b ));
-//painter->setPen( QColor( pal->rgb_set[col].red, pal->rgb_set[col].green, pal->rgb_set[col].blue ));
-				painter->drawPoint( ix, iy );
-			}
-		painter->end();
-		ARR_Free( arr );
-		magopen = 1;
-		
-	}
-#endif
 }
 	
-void TDPage::mouseReleaseEvent( QMouseEvent* event )
+void TDPage::handleMouseRelease( QMouseEvent* /*event*/ )
 {
 	if( magopen )
 	{
@@ -548,13 +615,13 @@ void TDPage::mouseReleaseEvent( QMouseEvent* event )
 	}
 }
 
-void TDPage::mouseDoubleClickEvent( QMouseEvent* event )
+void TDPage::handleMouseDoubleClick( QMouseEvent* event )
 {
-	QPoint clickpos = event->pos();
+	QPoint clickpos = event->position().toPoint();
 
 	actrow = rowAt( clickpos.y());
 	actcol = columnAt( clickpos.x());
-	if( ((actrow == currow) && (actcol >= curcol)) || (actrow == -1) )
+	if( ((actrow == currow) && (actcol >= curcol)) || (actrow == -1) || (actcol == -1) )
 		return;
 
 	sprintf( actident, "%s/%s", myname, entries[indexOf( actrow, actcol )]->myname );
@@ -593,8 +660,12 @@ int TDPage::indexOf( int row, int col )
 
 PageEntry::PageEntry( char* arg_arrname, char* arg_myname )
 {
-	iserror = FALSE;
-	havearr = FALSE;
+	iserror = false;
+	havearr = false;
+	pixmap = NULL;
+	pal = NULL;
+	width = height = origx = origy = 0;
+	isanim = false;
 	assert( arg_arrname );
 	if( strlen( arg_arrname ) >= 256 )
 	{
@@ -616,27 +687,27 @@ PageEntry::~PageEntry()
 		delete pixmap;
 }
 
-int PageEntry::loadArr( pal_t* pal )
+int PageEntry::loadArr( pal_t* /*pal*/ )
 {
 	if( havearr )
 		return 0;
 
-#if 1
-	
-	
 	texident_t	*ident;
 	QImage	*image;
 
-	pixmap = new QPixmap();
-
-#if 1
 	int	nwidth, nheight;
 	int	owidth, oheight;
 
 	ident = texres_i->getTexIdentByIdent( arrname );
+	if ( !ident )
+	{
+		iserror = true;
+		return -1;
+	}
+
+	pixmap = new QPixmap();
 
 	image = TexIdent_BuildQImage( ident );
-	image->setAlphaBuffer( false );
 	origx = owidth = image->width();
 	origy = oheight = image->height();
 
@@ -647,155 +718,40 @@ int PageEntry::loadArr( pal_t* pal )
 		if( owidth >= oheight )
 		{
 			nwidth = PMWIDTH;
-			nheight = oheight / ( owidth / nwidth );
+			nheight = qMax( 1, oheight * nwidth / owidth );
 		}
-		if( owidth < oheight )
+		else
 		{
 			nheight = PMHEIGHT;
-			nwidth = owidth / ( oheight / nheight );
+			nwidth = qMax( 1, owidth * nheight / oheight );
 		}
 	} else 
 	{
-		nwidth = owidth;
-		nheight = oheight;
+		nwidth = qMax( 1, owidth );
+		nheight = qMax( 1, oheight );
 	}	
 	
-	QImage nimage( nwidth, nheight, 32 );
-	nimage.fill(0x80808080);
-
+	QImage nimage;
 	if( (nwidth != owidth) || ( nheight != oheight ))
 	{
-		nimage = image->smoothScale( nwidth, nheight );
+		nimage = image->scaled( nwidth, nheight, Qt::IgnoreAspectRatio, Qt::SmoothTransformation );
 	} else
 	{
 		nimage = image->copy();
 	}
 
-	pixmap->resize( nwidth, nheight );
-	pixmap->convertFromImage( nimage );
+	*pixmap = QPixmap::fromImage( nimage );
 
 	width = nwidth;
 	height = nheight;
 
 	delete image;
-#endif
 
-	havearr = TRUE;
-
-
-	
-	isanim = FALSE;
-	iserror = FALSE;
-
-
+	havearr = true;
+	isanim = false;
+	iserror = false;
 
 	return 0;
-
-#else
-
-	FILE	*h;
-	tga_t	*tga;
-
-	QRgb	pixel;
-	int	ix, iy;
-
-	iserror = TRUE;
-
-	h = fopen( arrname, "rb" );
-	
-	if( !h )
-	{
-		wired_i->WOSMessage( "Warning:\ncannot open file '%s'\n", arrname );
-		return 0;
-	}
-
-	tga = TGA_Read( h );
-	
-	if( !h )
-	{
-		wired_i->WOSMessage( "Warning:\ncannot read file '%s'\n", arrname );
-		return 0;
-	}
-
-	if( tga->image_type != TGA_TYPE_TRUECOLOR )
-	{
-		wired_i->WOSMessage( "Warning:\nfile is not truecolor: '%s'\n", arrname );
-		return 0;
-	}
-		
-
-	pixmap = new QPixmap();
-
-	int	nwidth, nheight;
-	int	owidth = tga->image_width, oheight = tga->image_height;
-
-//	printf( "w: %d h: %d\n", owidth, oheight );
-	if( owidth > PMWIDTH || oheight > PMHEIGHT )
-	{
-		// should work fine with 2^x
-		if( owidth >= oheight )
-		{
-			nwidth = PMWIDTH;
-			nheight = oheight / ( owidth / nwidth );
-		}
-		if( owidth < oheight )
-		{
-			nheight = PMHEIGHT;
-			nwidth = owidth / ( oheight / nheight );
-		}
-	} else 
-	{
-		nwidth = owidth;
-		nheight = oheight;
-	}	
-
-	QImage oimage( owidth, oheight, 32 );
-
-	for( iy = 0; iy < oheight; iy++ )
-	{	
-		for( ix = 0; ix< owidth; ix++ )
-		{
-			int r, g, b;
-			r = tga->image.red[iy*owidth+ix];
-			g = tga->image.green[iy*owidth+ix];
-			b = tga->image.blue[iy*owidth+ix];
-			
-
-			pixel = qRgb( r, g, b );
-			oimage.setPixel( ix, iy, pixel );
-		}
-	}
-
-
-
-	fclose( h );
-	
-	QImage nimage( nwidth, nheight, 32 );
-
-	if( (nwidth != owidth) || ( nheight != oheight ))
-	{
-		nimage = oimage.smoothScale( nwidth, nheight );
-	} else
-	{
-		nimage = oimage.copy();
-	}
-
-	pixmap->resize( nwidth, nheight );
-	pixmap->convertFromImage( nimage );
-
-	havearr = TRUE;
-
-	width = nwidth;
-	height = nheight;
-	origx = tga->image_width;
-	origy = tga->image_height;
-	
-	isanim = FALSE;
-	iserror = FALSE;
-	TGA_Free( tga );
-
-	return 0;
-#endif
 }
 
 void TDPage::highlightEntry( char* arg_name )

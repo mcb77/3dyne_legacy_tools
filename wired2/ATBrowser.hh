@@ -36,14 +36,15 @@
 #ifndef __ATBrowser
 #define __ATBrowser
 
-#include <qaccel.h>
-#include <qwidget.h>
-#include <qframe.h>
-#include <qlabel.h>
-#include <qpushbutton.h>
-#include <qcombobox.h>
-#include <qlistbox.h>
-#include <qlineedit.h>
+#include <QWidget>
+#include <QFrame>
+#include <QLabel>
+#include <QPushButton>
+#include <QComboBox>
+#include <QListWidget>
+#include <QLineEdit>
+#include <QEnterEvent>
+#include <QResizeEvent>
 
 #include "archetype.h"
 #include "VecMath.hh"
@@ -110,13 +111,13 @@ private:
 	void    moveArches();
 
 protected:
-	virtual void		resizeEvent( QResizeEvent * );	
-	virtual void		enterEvent( QEvent * );
-	virtual void		leaveEvent( QEvent * );
+	void		resizeEvent( QResizeEvent * ) override;	
+	void		enterEvent( QEnterEvent * ) override;
+	void		leaveEvent( QEvent * ) override;
 
 private:
 	QComboBox		*qcb_attemplates;
-	QListBox		*qlb_atcurrent;
+	QListWidget		*qlb_atcurrent;
 	
 	QLineEdit		*qle_type;
 	QLabel			*ql_type;

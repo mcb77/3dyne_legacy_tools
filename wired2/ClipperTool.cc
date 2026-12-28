@@ -43,9 +43,11 @@ ClipperTool	*clippertool_i;
   ===============================================                               
 */                                                                              
  
-ClipperTool::ClipperTool( QObject* parent, char* name )
-	: QObject( parent, name )
+ClipperTool::ClipperTool( QObject* parent, const char* name )
+	: QObject( parent )
 {
+	if ( name )
+		setObjectName( name );
 
 	clippertool_i = this;
 	reset();

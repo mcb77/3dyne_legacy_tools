@@ -39,9 +39,14 @@
 #include <math.h>
 #include <stdlib.h>
 
-#include <qwidget.h>
-#include <qpainter.h>
-#include <qimage.h>
+#include <QWidget>
+#include <QPainter>
+#include <QImage>
+#include <QPixmap>
+#include <QPolygon>
+#include <QMouseEvent>
+#include <QPaintEvent>
+#include <QResizeEvent>
 
 #include "vec.h"
 #include "render.h"
@@ -98,8 +103,9 @@ public:
 	void	draw3dPolygon( vec3d_t p[], int pointnum );
 
 protected:
-	virtual void		resizeEvent( QResizeEvent * );
-	virtual void		mousePressEvent( QMouseEvent * );
+	void		resizeEvent( QResizeEvent * ) override;
+	void		paintEvent( QPaintEvent * ) override;
+	void		mousePressEvent( QMouseEvent * ) override;
 
 signals:
 	// supports only type 0 ( press ).
@@ -112,6 +118,7 @@ private:
 	QPainter	*qp_draw;
 	QColor		*qc_drawcolor;
 	QBrush		*qb_drawbrush;
+	QPixmap		*qpm_screen;
 
 	vec3d_t		origin;
 	vec3d_t		lookat;

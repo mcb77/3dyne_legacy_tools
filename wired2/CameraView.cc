@@ -51,15 +51,12 @@ CameraView	*cameraview_i;
 
 void CameraStartDraw( void )
 {
-	cameraview_i->qp_draw->begin( cameraview_i );
-	cameraview_i->qp_draw->setBrush( *cameraview_i->qb_drawbrush );
-	cameraview_i->qp_draw->setClipRect( 0, 0, (int)cameraview_i->drawwidth, (int)cameraview_i->drawheight );	
+	cameraview_i->startDraw();
 }
 
 void CameraEndDraw( void )
 {
-	cameraview_i->qp_draw->end();
-	cameraview_i->qc_drawcolor = NULL;
+	cameraview_i->endDraw();
 }
 
 void CameraColor( QColor *color ) {
@@ -89,7 +86,7 @@ void CameraDrawPolygon( vec3d_t	p[], int pointnum )
 {
 	int		i;
 	vec3d_t		temp;
-	QPointArray	qpa( pointnum );
+	QPolygon	qpa( pointnum );
 
 	for ( i = 0 ; i < pointnum; i++ )
 	{
@@ -110,16 +107,23 @@ void CameraDrawPolygon( vec3d_t	p[], int pointnum )
 */ 
                                                                              
 CameraView::CameraView( QWidget *parent, const char *name )
-	: QWidget( parent, name )
+	: QWidget( parent )
 {
+	if ( name )
+		setObjectName( name );
 
 	cameraview_i = this;
 	Vec3dInit( origin, 0,0,0 );
 	Vec3dInit( lookat, 0, 64, 0 );
 
+	drawwidth = 1;
+	drawheight = 1;
+
 	qp_draw = new QPainter();
 	qc_drawcolor = NULL;
-	qb_drawbrush = new QBrush( *colorred_i, Dense3Pattern );
+	qb_drawbrush = new QBrush( *colorred_i, Qt::Dense3Pattern );
+	qpm_screen = new QPixmap( 1, 1 );
+	qpm_screen->fill( QColor( 192, 192, 192 ) );
 
 	scale = 1.0;
 
@@ -127,7 +131,9 @@ CameraView::CameraView( QWidget *parent, const char *name )
 
 CameraView::~CameraView()
 {
-
+	delete qp_draw;
+	delete qb_drawbrush;
+	delete qpm_screen;
 }
 
 void CameraView::world2Painter( vec2d_t /*out*/, vec3d_t /*in*/ )
@@ -142,15 +148,22 @@ void CameraView::world2Painter( vec2d_t /*out*/, vec3d_t /*in*/ )
 
 void CameraView::startDraw( void )
 {
-	qp_draw->begin( this );
-	qp_draw->setBrush( *qb_drawbrush );
-	qp_draw->setClipRect( 0, 0, (int)drawwidth, (int)drawheight );	
+	if ( qpm_screen->isNull() )
+		return;
+	if ( !qp_draw->isActive() )
+	{
+		qp_draw->begin( qpm_screen );
+		qp_draw->setBrush( *qb_drawbrush );
+		qp_draw->setClipRect( 0, 0, (int)drawwidth, (int)drawheight );
+	}
 }
 
 void CameraView::endDraw( void )
 {
-	qp_draw->end();
+	if ( qp_draw->isActive() )
+		qp_draw->end();
 	qc_drawcolor = NULL;
+	update();
 }
 
 void CameraView::setColor( QColor *color )
@@ -182,7 +195,7 @@ void CameraView::draw3dPolygon( vec3d_t p[], int pointnum )
 {
 	int		i;
 	vec3d_t		temp;
-	QPointArray	qpa( pointnum );
+	QPolygon	qpa( pointnum );
 
 	for ( i = 0 ; i < pointnum; i++ )
 	{
@@ -257,31 +270,24 @@ void CameraView::drawSelf( void )
 
 	printf("CameraView::drawSelf\n");
 
-	qp_draw->begin( this );
-	qp_draw->eraseRect( 0, 0, (int)drawwidth, (int)drawheight );
+	if ( qpm_screen->isNull() )
+		return;
 
-	qp_draw->end();
+	qpm_screen->fill( QColor( 192, 192, 192 ) );
+	update();
 }
 
 
 void CameraView::render( void )
 {
-//	int		i;
-	QPixmap		qp((int)drawwidth,(int)drawheight);
-	QImage		qi;
-	void	*ptr;
+	int w = qMax( 1, (int)drawwidth );
+	int h = qMax( 1, (int)drawheight );
+	QImage qi( w, h, QImage::Format_RGB32 );
+	qi.fill( 0 );
 
-	qi = qp.convertToImage();
+	printf(" width = %d, height = %d, depth = %d\n", qi.width(), qi.height(), qi.depth() );
 
-	if ( qi.depth() != 32 )
-	{
-		printf( "convert depth\n" );
-		qi = qi.convertDepth( 32 );
-	}
-
-	printf(" width = %d, height = %d, depth = %d\n", qi.width(), qi.width(), qi.depth() );
-
-	ptr = (void*) qi.bits();
+	void *ptr = (void*) qi.bits();
 
 	R_SetFrameBuffer( ptr, qi.depth() );
 	R_InitFrame();
@@ -291,18 +297,18 @@ void CameraView::render( void )
 	R_DumpStat();
 
 	unsigned char *img = qi.bits();
-	for ( int i = 0; i < qi.width() * qi.height() * 4; i+=4 ) {
+	for ( int i = 0; i < w * h * 4; i += 4 ) {
 		unsigned char r = img[i+0];
 		unsigned char g = img[i+1];
 		unsigned char b = img[i+2];
 		img[i+0] = b;
 		img[i+1] = g;
 		img[i+2] = r;
+		img[i+3] = 0xff;
 	}
 	
-	qp.convertFromImage( qi );
-	bitBlt( this, 0, 0, &qp, 0, 0, (int)drawwidth, (int)drawheight );
-
+	*qpm_screen = QPixmap::fromImage( qi );
+	update();
 }
 
 #define V5INIT( _v, _0, _1, _2, _3, _4 ) { \
@@ -551,44 +557,51 @@ void CameraView::renderCPolys( void )
 
 void CameraView::render_csg( void )
 {
-//	int		i;
-	QPixmap		qp((int)drawwidth,(int)drawheight);
-	QImage		qi;
-	void	*ptr;
+	int w = qMax( 1, (int)drawwidth );
+	int h = qMax( 1, (int)drawheight );
+	QImage qi( w, h, QImage::Format_RGB32 );
+	qi.fill( 0 );
 
-	qi = qp.convertToImage();
+	printf(" width = %d, height = %d, depth = %d\n", qi.width(), qi.height(), qi.depth() );
 
-
-	printf(" width = %d, height = %d, depth = %d\n", qi.width(), qi.width(), qi.depth() );
-
-	ptr = (void*) qi.bits();
+	void *ptr = (void*) qi.bits();
 
 	R_SetFrameBuffer( ptr, qi.depth() );
 	R_InitFrame();
 	R_RenderDebugCSGFaces( "csgfaces" );
 	R_DumpStat();
 
-	qp.convertFromImage( qi );
-	bitBlt( this, 0, 0, &qp, 0, 0, (int)drawwidth, (int)drawheight );
+	*qpm_screen = QPixmap::fromImage( qi );
+	update();
+}
 
+void CameraView::paintEvent( QPaintEvent * )
+{
+	QPainter p( this );
+	if ( qpm_screen && !qpm_screen->isNull() )
+		p.drawPixmap( 0, 0, *qpm_screen );
 }
 
 void CameraView::resizeEvent( QResizeEvent * )
 {
 	printf("CameraView::resizeEvent\n");
 
-	drawwidth = width();
-	drawheight = height();
+	drawwidth = qMax( 1, width() );
+	drawheight = qMax( 1, height() );
+
+	*qpm_screen = QPixmap( (int)drawwidth, (int)drawheight );
+	qpm_screen->fill( QColor( 192, 192, 192 ) );
 
 	R_SetView( drawwidth, drawheight );
 
 	drawSelf();
+	if ( wired_i )
+		wired_i->scheduleRedraw();
 }
 
 void CameraView::mousePressEvent( QMouseEvent *e )
 {
 	int		s;
-	int		button;
 
 	vec3d_t		to;
 	vec3d_t		from;
@@ -597,10 +610,8 @@ void CameraView::mousePressEvent( QMouseEvent *e )
 
 	printf("CameraView::mousePressEvent\n");
 
-	button = e->button();
-
-	to[0] = (float) e->x() - drawwidth/2.0;
-	to[1] = (float) e->y() - drawheight/2.0;
+	to[0] = (float) e->position().x() - drawwidth/2.0;
+	to[1] = (float) e->position().y() - drawheight/2.0;
 	to[2] = 0.0;
 	
 	from[0] = 0.0;
@@ -626,7 +637,9 @@ void CameraView::mousePressEvent( QMouseEvent *e )
   XZEndDraw();
 */
 
-	s = e->state() | e->button();
+	s = static_cast<int>( e->modifiers() & ( Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier ) )
+	  | static_cast<int>( e->buttons() )
+	  | static_cast<int>( e->button() );
 
 	emit cameraRaySignal( 0, s, from, ray );
 

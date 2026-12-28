@@ -51,19 +51,33 @@
 
   ====================
 */
-BrushContentsWdg::BrushContentsWdg( QWidget *parent, const char *name )
-	: QWidget( parent, name )
+static QSpinBox *makeSpinBox( int minVal, int maxVal, int stepVal, QWidget *parent )
 {
+	QSpinBox *s = new QSpinBox( parent );
+	s->setRange( minVal, maxVal );
+	s->setSingleStep( stepVal );
+	s->setMinimumSize( s->sizeHint() );
+	return s;
+}
+
+BrushContentsWdg::BrushContentsWdg( QWidget *parent, const char *name )
+	: QWidget( parent )
+{
+	if ( name )
+		setObjectName( name );
+
 	int		i;
 	int		brushnum;
 
 	//
 	// toplevel layouter
 	//
-	QBoxLayout *toplevel = new QVBoxLayout( this, 5 );
-	group = new QButtonGroup( "Brush", this ); 
+	QVBoxLayout *toplevel = new QVBoxLayout( this );
+	toplevel->setContentsMargins( 5, 5, 5, 5 );
+	QGroupBox *box = new QGroupBox( "Brush", this );
+	group = new QButtonGroup( this );
 
-	toplevel->addWidget( group );
+	toplevel->addWidget( box );
 
 	//
 	// customize from c_brushes
@@ -72,40 +86,31 @@ BrushContentsWdg::BrushContentsWdg( QWidget *parent, const char *name )
 	brushnum = i/3;
 	printf( " c_brushes customization string length: %d => %d\n", i, brushnum );
 
-		
-	
-	QGridLayout *grid = new QGridLayout( group, brushnum+2, 3, 5 );
+	QGridLayout *grid = new QGridLayout( box );
+	grid->setContentsMargins( 5, 5, 5, 5 );
+	grid->setSpacing( 5 );
 
-	grid->addRowSpacing( 0, 10 );
-	grid->addColSpacing( 0, 5 );
+	grid->setRowMinimumHeight( 0, 10 );
+	grid->setColumnMinimumWidth( 0, 5 );
 	grid->setRowStretch( brushnum+1, 5 );
-	grid->setColStretch( 2, 5 );
+	grid->setColumnStretch( 2, 5 );
 
 	QRadioButton	*rb;
 
 	for ( i = 0; i < brushnum; i++ )
 	{
-		rb = new QRadioButton( c_brushes[i*3], group );
+		rb = new QRadioButton( c_brushes[i*3], box );
 		rb->setMinimumSize( rb->sizeHint() );
+		group->addButton( rb, i );
 		grid->addWidget( rb, i+1, 1 );
 	}
-	
-#if 0
-	rb = new QRadioButton( "liquid", group );
-	rb->setMinimumSize( rb->sizeHint() );
-	grid->addWidget( rb, 2, 1 );
-
-	rb = new QRadioButton( "hint", group );
-	rb->setMinimumSize( rb->sizeHint() );
-	grid->addWidget( rb, 3, 1 );
-#endif
 
 	grid->activate();
 	toplevel->activate();
 
-	connect( group, SIGNAL( clicked( int ) ), this, SLOT( buttonGroupSlot( int ) ) );
+	connect( group, SIGNAL( idClicked( int ) ), this, SLOT( buttonGroupSlot( int ) ) );
 
-	QSize qs = group->minimumSize();
+	QSize qs = box->minimumSize();
 	printf( "min size:%d, %d\n", qs.width(), qs.height() );
 }
 
@@ -136,7 +141,6 @@ void BrushContentsWdg::set( unsigned int arg_contents )
 	int		i, j;
 	unsigned int	c;
 	QRadioButton	*b;
-	const char		*text;
 
 	contents = arg_contents;
 
@@ -149,26 +153,15 @@ void BrushContentsWdg::set( unsigned int arg_contents )
 		if ( c != contents )
 			continue;
 		
-		for ( i = 0; ( b = ((QRadioButton *)group->find( i )) ); i++ )
+		for ( i = 0; ( b = qobject_cast<QRadioButton *>( group->button( i ) ) ); i++ )
 		{
-			text = b->text();
-			if ( !strcmp(text, c_brushes[j] ) )
+			QByteArray text = b->text().toLatin1();
+			if ( !strcmp( text.constData(), c_brushes[j] ) )
 			{
-				b->setChecked( TRUE );
+				b->setChecked( true );
 			}
 		}
 	}
-
-#if 0
-	if ( contents == BRUSH_CONTENTS_SOLID )
-		((QRadioButton *)group->find( 0 ))->setChecked( TRUE );
-
-	if ( contents == BRUSH_CONTENTS_LIQUID )
-		((QRadioButton *)group->find( 1 ))->setChecked( TRUE );
-
-	if ( contents == BRUSH_CONTENTS_HINT )
-		((QRadioButton *)group->find( 2 ))->setChecked( TRUE );
-#endif
 }
 
 
@@ -184,34 +177,22 @@ unsigned int BrushContentsWdg::get( void )
 	contents = 0;
 	QRadioButton	*b;
 	int		i, j;
-	const char		*text;
 
-	for ( i = 0; ( b = ((QRadioButton *)group->find( i )) ); i++ )
+	for ( i = 0; ( b = qobject_cast<QRadioButton *>( group->button( i ) ) ); i++ )
 	{
 		if ( !b->isChecked() )
 			continue;
 
-		text = b->text();
+		QByteArray text = b->text().toLatin1();
 		for ( j = 0; c_brushes[j]; j+=3 )
 		{
-			if ( !strcmp( text, c_brushes[j] ) )
+			if ( !strcmp( text.constData(), c_brushes[j] ) )
 			{
 				contents = atoi( c_brushes[j+1] );
 				return contents;
 			}
 		}
 	}
-
-#if 0
-	if ( ((QRadioButton *)group->find( 0 ))->isChecked() )
-		contents = BRUSH_CONTENTS_SOLID;
-
-	if ( ((QRadioButton *)group->find( 1 ))->isChecked() )
-		contents = BRUSH_CONTENTS_LIQUID;
-
-	if ( ((QRadioButton *)group->find( 2 ))->isChecked() )
-		contents = BRUSH_CONTENTS_HINT;
-#endif
 
 	return contents;
 }
@@ -247,18 +228,24 @@ void BrushContentsWdg::buttonGroupSlot( int /*id*/)
   ====================
 */  
 SurfaceContentsWdg::SurfaceContentsWdg( QWidget *parent, const char *name )
-	: QWidget( parent, name )
+	: QWidget( parent )
 {
+	if ( name )
+		setObjectName( name );
+
 	int		i;
 	int		surfacenum;	// from customize
 
 	//
 	// toplevel layouter
 	//
-	QBoxLayout *toplevel = new QVBoxLayout( this, 5 );
-	group = new QButtonGroup( "Surface", this ); 
+	QVBoxLayout *toplevel = new QVBoxLayout( this );
+	toplevel->setContentsMargins( 5, 5, 5, 5 );
+	QGroupBox *box = new QGroupBox( "Surface", this );
+	group = new QButtonGroup( this );
+	group->setExclusive( false );
 
-	toplevel->addWidget( group );
+	toplevel->addWidget( box );
 
 	//
 	// init surfaces from customize *c_surfaces[]
@@ -269,44 +256,29 @@ SurfaceContentsWdg::SurfaceContentsWdg( QWidget *parent, const char *name )
 	printf( " c_surfaces customization string length: %d => %d\n", i, surfacenum );
 
 
-	QGridLayout *grid = new QGridLayout( group, surfacenum+2, 3, 5 );
+	QGridLayout *grid = new QGridLayout( box );
+	grid->setContentsMargins( 5, 5, 5, 5 );
+	grid->setSpacing( 5 );
 
-	grid->addRowSpacing( 0, 10 );
-	grid->addColSpacing( 0, 5 );
+	grid->setRowMinimumHeight( 0, 10 );
+	grid->setColumnMinimumWidth( 0, 5 );
 	grid->setRowStretch( surfacenum+1, 5 );
-	grid->setColStretch( 2, 5 );
+	grid->setColumnStretch( 2, 5 );
 
 	QCheckBox	*rb;
 
 	for ( i = 0; i < surfacenum; i++ )
 	{
-		rb = new QCheckBox( c_surfaces[i*2], group );
+		rb = new QCheckBox( c_surfaces[i*2], box );
 		rb->setMinimumSize( rb->sizeHint() );
+		group->addButton( rb, i );
 		grid->addWidget( rb, i+1, 1 );
 	}
-
-#if 0
-	rb = new QCheckBox( "close", group );
-	rb->setMinimumSize( rb->sizeHint() );
-	grid->addWidget( rb, 2, 1 );
-
-	rb = new QCheckBox( "texture", group );
-	rb->setMinimumSize( rb->sizeHint() );
-	grid->addWidget( rb, 3, 1 );
-
-	rb = new QCheckBox( "window", group );
-	rb->setMinimumSize( rb->sizeHint() );
-	grid->addWidget( rb, 4, 1 );
-
-	rb = new QCheckBox( "sf_close", group );
-	rb->setMinimumSize( rb->sizeHint() );
-	grid->addWidget( rb, 5, 1 );
-#endif
 
 	grid->activate();
 	toplevel->activate();
 
-	connect( group, SIGNAL( clicked( int ) ), this, SLOT( buttonGroupSlot( int ) ) );
+	connect( group, SIGNAL( idClicked( int ) ), this, SLOT( buttonGroupSlot( int ) ) );
 
 }
 
@@ -335,7 +307,6 @@ void SurfaceContentsWdg::set( unsigned int arg_contents )
 	int		i, j;
 	unsigned int	c;
 	QCheckBox	*b;
-	const char		*text;
 
 	contents = arg_contents;
 	printf( "SurfaceContentsWdg::set contents: %d\n", contents );
@@ -344,21 +315,13 @@ void SurfaceContentsWdg::set( unsigned int arg_contents )
 	{
 		c = atoi( c_surfaces[j+1] );
 
-		for ( i = 0; ( b = ((QCheckBox *)group->find( i )) ); i++ )
+		for ( i = 0; ( b = qobject_cast<QCheckBox *>( group->button( i ) ) ); i++ )
 		{
-			text = b->text();
-			if ( !strcmp( text, c_surfaces[j] ) )
-				b->setChecked( contents&c );
+			QByteArray text = b->text().toLatin1();
+			if ( !strcmp( text.constData(), c_surfaces[j] ) )
+				b->setChecked( ( contents & c ) != 0 );
 		}				
 	}
-
-#if 0
-	((QCheckBox *)group->find(0))->setChecked( contents & SURFACE_CONTENTS_OPEN );
-	((QCheckBox *)group->find(1))->setChecked( contents & SURFACE_CONTENTS_CLOSE );
-	((QCheckBox *)group->find(2))->setChecked( contents & SURFACE_CONTENTS_TEXTURE );
-	((QCheckBox *)group->find(3))->setChecked( contents & SURFACE_CONTENTS_WINDOW );
-	((QCheckBox *)group->find(4))->setChecked( contents & SURFACE_CONTENTS_SF_CLOSE );
-#endif
 }
 
 
@@ -372,18 +335,17 @@ unsigned int SurfaceContentsWdg::get( void )
 {
 	QCheckBox	*b;
 	int		i, j;
-	const char		*text;
 	contents = 0;
 
-	for ( i = 0; ( b = ((QCheckBox *)group->find(i)) ); i++ )
+	for ( i = 0; ( b = qobject_cast<QCheckBox *>( group->button( i ) ) ); i++ )
 	{
 		if ( !b->isChecked() )
 			continue;
 
-		text = b->text();
+		QByteArray text = b->text().toLatin1();
 		for ( j = 0; c_surfaces[j]; j+=2 )
 		{
-			if ( !strcmp( text, c_surfaces[j] ) )
+			if ( !strcmp( text.constData(), c_surfaces[j] ) )
 			{
 				contents|=atoi( c_surfaces[j+1] );
 			}
@@ -392,25 +354,6 @@ unsigned int SurfaceContentsWdg::get( void )
 
 	
 	return contents;
-
-#if 0
-	if ( ((QCheckBox *)group->find(0))->isChecked() )	
-		contents |= SURFACE_CONTENTS_OPEN;
-
-	if ( ((QCheckBox *)group->find(1))->isChecked() )	
-		contents |= SURFACE_CONTENTS_CLOSE;
-
-	if ( ((QCheckBox *)group->find(2))->isChecked() )	
-		contents |= SURFACE_CONTENTS_TEXTURE;
-
-	if ( ((QCheckBox *)group->find(3))->isChecked() )	
-		contents |= SURFACE_CONTENTS_WINDOW;
-
-	if ( ((QCheckBox *)group->find(4))->isChecked() )	
-		contents |= SURFACE_CONTENTS_SF_CLOSE;
-
-	return contents;
-#endif
 }
 
 
@@ -443,23 +386,29 @@ void SurfaceContentsWdg::buttonGroupSlot( int /*id*/ )
   ====================
 */
 TexDefWdg::TexDefWdg( QWidget *parent, const char *name )
-	: QWidget( parent, name )
+	: QWidget( parent )
 {
+	if ( name )
+		setObjectName( name );
+
 	//
 	// toplevel layouter
 	//
-	QBoxLayout *toplevel = new QVBoxLayout( this, 5 );
+	QVBoxLayout *toplevel = new QVBoxLayout( this );
+	toplevel->setContentsMargins( 5, 5, 5, 5 );
 	QGroupBox *group = new QGroupBox( "TexDef", this );
 
 	toplevel->addWidget( group );
 
 
- 	QGridLayout *grid = new QGridLayout( group, 8, 4, 5 );
+ 	QGridLayout *grid = new QGridLayout( group );
+	grid->setContentsMargins( 5, 5, 5, 5 );
+	grid->setSpacing( 5 );
 
-	grid->addRowSpacing( 0, 10 );
-	grid->addColSpacing( 0, 5 );
+	grid->setRowMinimumHeight( 0, 10 );
+	grid->setColumnMinimumWidth( 0, 5 );
 	grid->setRowStretch( 7, 5 );
-	grid->setColStretch( 3, 5 );
+	grid->setColumnStretch( 3, 5 );
 
  	QLabel *l;
 	l = new QLabel( group );
@@ -467,7 +416,7 @@ TexDefWdg::TexDefWdg( QWidget *parent, const char *name )
 	l->setLineWidth( 1 );
 	l->setText( "default" );
 	l->setMinimumSize( l->sizeHint() );
-	grid->addMultiCellWidget( l, 1, 1, 1, 2 );
+	grid->addWidget( l, 1, 1, 1, 2 );
 	ident = l;
 
 	l = new QLabel( "rot", group );
@@ -492,41 +441,30 @@ TexDefWdg::TexDefWdg( QWidget *parent, const char *name )
  	grid->addWidget( l, 6, 1 );
 
 
-	QSpinBox *s;
-	s = new QSpinBox( 0, 360, 15, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 2, 2 );
-	rotate = s;
+	rotate = makeSpinBox( 0, 360, 15, group );
+	grid->addWidget( rotate, 2, 2 );
 
-	s = new QSpinBox( -500, 500, 10, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 3, 2 );
-	scalex = s;
+	scalex = makeSpinBox( -500, 500, 10, group );
+	grid->addWidget( scalex, 3, 2 );
 
-	s = new QSpinBox( -500, 500, 10, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 4, 2 );
-	scaley = s;
+	scaley = makeSpinBox( -500, 500, 10, group );
+	grid->addWidget( scaley, 4, 2 );
 
-	s = new QSpinBox( 0, 256, 8, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 5, 2 );
-	shiftx = s;
+	shiftx = makeSpinBox( 0, 256, 8, group );
+	grid->addWidget( shiftx, 5, 2 );
 
-	s = new QSpinBox( 0, 256, 8, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 6, 2 );
-	shifty = s;
+	shifty = makeSpinBox( 0, 256, 8, group );
+	grid->addWidget( shifty, 6, 2 );
 
  	grid->activate();
 	
 	toplevel->activate();
 
-	connect( rotate, SIGNAL( valueChanged( const QString & ) ), this, SLOT( anyChange( const QString & ) ) );
-	connect( scalex, SIGNAL( valueChanged( const QString & ) ), this, SLOT( anyChange( const QString & ) ) );
-	connect( scaley, SIGNAL( valueChanged( const QString & ) ), this, SLOT( anyChange( const QString & ) ) );
-	connect( shiftx, SIGNAL( valueChanged( const QString & ) ), this, SLOT( anyChange( const QString & ) ) );
-	connect( shifty, SIGNAL( valueChanged( const QString & ) ), this, SLOT( anyChange( const QString & ) ) );
+	connect( rotate, SIGNAL( textChanged( const QString & ) ), this, SLOT( anyChange( const QString & ) ) );
+	connect( scalex, SIGNAL( textChanged( const QString & ) ), this, SLOT( anyChange( const QString & ) ) );
+	connect( scaley, SIGNAL( textChanged( const QString & ) ), this, SLOT( anyChange( const QString & ) ) );
+	connect( shiftx, SIGNAL( textChanged( const QString & ) ), this, SLOT( anyChange( const QString & ) ) );
+	connect( shifty, SIGNAL( textChanged( const QString & ) ), this, SLOT( anyChange( const QString & ) ) );
 }
 
 /*
@@ -567,7 +505,7 @@ void TexDefWdg::get( texdef_t *arg_td )
 
 void TexDefWdg::anyChange( const QString &text )
 {
-	printf( "TexDefWdg::anyChange %s\n", text.latin1() );
+	printf( "TexDefWdg::anyChange %s\n", text.toLatin1().constData() );
 	emit changeSignal();
 }
 
@@ -578,23 +516,29 @@ void TexDefWdg::anyChange( const QString &text )
   ==================================================
 */
 CSTexDefWdg::CSTexDefWdg( QWidget *parent, const char *name )
-	: QWidget( parent, name )
+	: QWidget( parent )
 {
+	if ( name )
+		setObjectName( name );
+
 	//
 	// toplevel layouter
 	//
-	QBoxLayout *toplevel = new QVBoxLayout( this, 5 );
+	QVBoxLayout *toplevel = new QVBoxLayout( this );
+	toplevel->setContentsMargins( 5, 5, 5, 5 );
 	QGroupBox *group = new QGroupBox( "CSTexDef", this );
 
 	toplevel->addWidget( group );
 
 
- 	QGridLayout *grid = new QGridLayout( group, 8+3+2, 4, 5 );
+ 	QGridLayout *grid = new QGridLayout( group );
+	grid->setContentsMargins( 5, 5, 5, 5 );
+	grid->setSpacing( 5 );
 
-	grid->addRowSpacing( 0, 10 );
-	grid->addColSpacing( 0, 5 );
+	grid->setRowMinimumHeight( 0, 10 );
+	grid->setColumnMinimumWidth( 0, 5 );
 	grid->setRowStretch( 7+3+2, 5 );
-	grid->setColStretch( 3, 5 );
+	grid->setColumnStretch( 3, 5 );
 
  	QLabel *l;
 	l = new QLabel( group );
@@ -602,7 +546,7 @@ CSTexDefWdg::CSTexDefWdg( QWidget *parent, const char *name )
 	l->setLineWidth( 1 );
 	l->setText( "default" );
 	l->setMinimumSize( l->sizeHint() );
-	grid->addMultiCellWidget( l, 1, 1, 1, 2 );
+	grid->addWidget( l, 1, 1, 1, 2 );
 	ident = l;
 
 	l = new QLabel( "shu", group );
@@ -649,75 +593,51 @@ CSTexDefWdg::CSTexDefWdg( QWidget *parent, const char *name )
 
 
 
-	QSpinBox *s;
-	s = new QSpinBox( -8192, 8192, 8, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 2, 2 );
-	shiftu = s;
+	shiftu = makeSpinBox( -8192, 8192, 8, group );
+	grid->addWidget( shiftu, 2, 2 );
 
-	s = new QSpinBox( -8192, 8192, 8, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 3, 2 );
-	shiftv = s;
+	shiftv = makeSpinBox( -8192, 8192, 8, group );
+	grid->addWidget( shiftv, 3, 2 );
 
-	s = new QSpinBox( -500, 500, 10, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 4, 2 );
-	scaleu = s;
+	scaleu = makeSpinBox( -500, 500, 10, group );
+	grid->addWidget( scaleu, 4, 2 );
 
-	s = new QSpinBox( -500, 500, 10, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 5, 2 );
-	scalev = s;
+	scalev = makeSpinBox( -500, 500, 10, group );
+	grid->addWidget( scalev, 5, 2 );
 
+	u1 = makeSpinBox( -512, 512, 8, group );
+	grid->addWidget( u1, 6, 2 );
 
-	s = new QSpinBox( -512, 512, 8, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 6, 2 );
-	u1 = s;
+	v1 = makeSpinBox( -512, 512, 8, group );
+	grid->addWidget( v1, 7, 2 );
 
-	s = new QSpinBox( -512, 512, 8, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 7, 2 );
-	v1 = s;
+	u2 = makeSpinBox( -512, 512, 8, group );
+	grid->addWidget( u2, 8, 2 );
 
+	v2 = makeSpinBox( -512, 512, 8, group );
+	grid->addWidget( v2, 9, 2 );
 
-	s = new QSpinBox( -512, 512, 8, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 8, 2 );
-	u2 = s;
+	u3 = makeSpinBox( -512, 512, 8, group );
+	grid->addWidget( u3, 10, 2 );
 
-	s = new QSpinBox( -512, 512, 8, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 9, 2 );
-	v2 = s;
-
-
-	s = new QSpinBox( -512, 512, 8, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 10, 2 );
-	u3 = s;
-
-	s = new QSpinBox( -512, 512, 8, group );
-	s->setMinimumSize( s->sizeHint() );
-	grid->addWidget( s, 11, 2 );
-	v3 = s;
+	v3 = makeSpinBox( -512, 512, 8, group );
+	grid->addWidget( v3, 11, 2 );
 
 
  	grid->activate();
 	
 	toplevel->activate();
 
-	connect( shiftu, SIGNAL( valueChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
-	connect( shiftv, SIGNAL( valueChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
-	connect( scaleu, SIGNAL( valueChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
-	connect( scalev, SIGNAL( valueChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
-	connect( v1, SIGNAL( valueChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
-	connect( u1, SIGNAL( valueChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
-	connect( u2, SIGNAL( valueChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
-	connect( v2, SIGNAL( valueChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
-	connect( u3, SIGNAL( valueChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
-	connect( v3, SIGNAL( valueChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
+	connect( shiftu, SIGNAL( textChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
+	connect( shiftv, SIGNAL( textChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
+	connect( scaleu, SIGNAL( textChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
+	connect( scalev, SIGNAL( textChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
+	connect( v1, SIGNAL( textChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
+	connect( u1, SIGNAL( textChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
+	connect( u2, SIGNAL( textChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
+	connect( v2, SIGNAL( textChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
+	connect( u3, SIGNAL( textChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
+	connect( v3, SIGNAL( textChanged ( const QString & ) ), this, SLOT( anyChange ( const QString & ) ) );
 
 }	
 
@@ -777,14 +697,14 @@ void CSTexDefWdg::get( cstexdef_t *_td )
 	td.vecs[1][1] = (float) v2->value();
 	td.vecs[2][1] = (float) v3->value();
 
-	strcpy( td.ident, ident->text() );
+	strcpy( td.ident, ident->text().toLatin1().constData() );
 
 	memcpy( _td, &td, sizeof( cstexdef_t ) );
 }
 
 void CSTexDefWdg::anyChange( const QString & text )
 {
-	printf( "CSTexDef::anyChange %s\n", text.latin1() );
+	printf( "CSTexDef::anyChange %s\n", text.toLatin1().constData() );
 	emit changeSignal();
 }
 
@@ -805,13 +725,17 @@ void CSTexDefWdg::anyChange( const QString & text )
   ====================
 */
 BrushSettingWdg::BrushSettingWdg( QWidget *parent, const char *name )
-	: QWidget( parent, name )
+	: QWidget( parent )
 {
+	if ( name )
+		setObjectName( name );
 	
-	QGridLayout *toplevel = new QGridLayout( this, 5, 2, 5 );
+	QGridLayout *toplevel = new QGridLayout( this );
+	toplevel->setContentsMargins( 5, 5, 5, 5 );
+	toplevel->setSpacing( 5 );
 
 	toplevel->setRowStretch( 4, 10 );
-	toplevel->setColStretch( 1, 10 );
+	toplevel->setColumnStretch( 1, 10 );
 
 	bcw = new BrushContentsWdg( this );
 	scw = new SurfaceContentsWdg( this );
@@ -821,23 +745,10 @@ BrushSettingWdg::BrushSettingWdg( QWidget *parent, const char *name )
 	QSize qs = tdw->minimumSize();
 	printf( "*min size:%d, %d\n", qs.width(), qs.height() );
 
-//	toplevel->addColSpacing( 0, 128 );
-//	toplevel->addColSpacing( 1, 128 );
-
-
-//	bcw->setMinimumSize( bcw->zeHint() );
-
-//	scw->hide();
-//	tdw->hide();
-
-//	toplevel->addMultiCellWidget( bcw, 0, 0, 0, 0 );
-//	toplevel->addMultiCellWidget( scw, 0, 0, 1, 1 );
-//	toplevel->addMultiCellWidget( tdw, 1, 1, 0, 1 );
-
 	toplevel->addWidget( bcw, 0, 0 );
 	toplevel->addWidget( scw, 1, 0 );
 	toplevel->addWidget( tdw, 2, 0 );
-	toplevel->addMultiCellWidget( cstdw, 0, 1, 1, 1 );
+	toplevel->addWidget( cstdw, 0, 1, 2, 1 );
 
 	toplevel->activate();
 
@@ -1021,8 +932,10 @@ void BrushSettingWdg::TexDefChangedSlot( void )
   =============================================================================
 */
 BrushTool::BrushTool( QObject * parent, const char * name )
-	: QObject( parent, name )
+	: QObject( parent )
 {
+	if ( name )
+		setObjectName( name );
 	printf( "BrushTool: constructor\n" );
 }
 

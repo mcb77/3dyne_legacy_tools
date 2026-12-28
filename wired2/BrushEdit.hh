@@ -36,18 +36,17 @@
 #ifndef __BrushEdit
 #define __BrushEdit
 
-#include <qobject.h>
-#include <qwidget.h>
-#include <qlabel.h>
-#include <qlayout.h>
-
-#include <qbuttongroup.h>
-#include <qcheckbox.h>
-#include <qradiobutton.h>
-#include <qpushbutton.h>
-#include <qspinbox.h>
-
-#include <qstring.h>
+#include <QObject>
+#include <QWidget>
+#include <QLabel>
+#include <QLayout>
+#include <QGroupBox>
+#include <QButtonGroup>
+#include <QCheckBox>
+#include <QRadioButton>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QString>
 
 #include "texture.h"
 #include "brush.h"

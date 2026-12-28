@@ -39,18 +39,25 @@
 
 XZView		*xzview_i;
 
+static int xzMouseState( const QMouseEvent *e, bool includeButton = false )
+{
+	int mods = static_cast<int>( e->modifiers() & ( Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier ) );
+	int btns = static_cast<int>( e->buttons() );
+	if ( includeButton )
+		btns |= static_cast<int>( e->button() );
+	return mods | btns;
+}
+
 // friends of XZView
 
 void XZStartDraw( void ) 
 {
-	xzview_i->qp_draw->begin( xzview_i );
-	xzview_i->qp_draw->setClipRect( 0, 0, (int)xzview_i->drawwidth, (int)xzview_i->drawheight );
+	xzview_i->startDraw();
 }
 
 void XZEndDraw( void )
 {
-	xzview_i->qp_draw->end();
-	xzview_i->qc_drawcolor = NULL;
+	xzview_i->endDraw();
 }
 
 void XZColor( QColor *color )
@@ -140,8 +147,10 @@ void XZDrawQPixmap( vec3d_t v, QPixmap *qpm, QColor *color )
 */                                                                              
 
 XZView::XZView( QWidget *parent, const char *name )
-	: QWidget( parent, name )
+	: QWidget( parent )
 {
+	if ( name )
+		setObjectName( name );
 
 	xzview_i = this;
 
@@ -152,13 +161,17 @@ XZView::XZView( QWidget *parent, const char *name )
 	Vec2dInit( smax, 10, 10 );
 	scale = 1;
 	grid = 16;
+	drawwidth = 1;
+	drawheight = 1;
 
 	panflag = false;
 
-	qpm_backscreen = new QPixmap();
+	qpm_screen = new QPixmap( 1, 1 );
+	qpm_screen->fill( QColor( 192, 192, 192 ) );
+	qpm_backscreen = new QPixmap( 1, 1 );
 	
-	qsb_x = new QScrollBar( QScrollBar::Horizontal, this );
-	qsb_z = new QScrollBar( QScrollBar::Vertical, this );       	
+	qsb_x = new QScrollBar( Qt::Horizontal, this );
+	qsb_z = new QScrollBar( Qt::Vertical, this );       	
 
 	qp_draw = new QPainter();
 	qc_drawcolor = NULL;
@@ -172,6 +185,8 @@ XZView::~XZView()
 	delete qsb_x;
 	delete qsb_z;
 	delete qp_draw;
+	delete qpm_screen;
+	delete qpm_backscreen;
 }
 
 void XZView::setSuperBounds( vec2d_t min, vec2d_t max )
@@ -196,8 +211,10 @@ void XZView::setZoom( float zoom, int pagestep, int linestep, int /*dragstep*/ )
 	scale = zoom;
 	
 	// set scroll bar steps
-	qsb_x->setSteps( linestep, pagestep );
-	qsb_z->setSteps( linestep, pagestep );
+	qsb_x->setSingleStep( linestep );
+	qsb_x->setPageStep( pagestep );
+	qsb_z->setSingleStep( linestep );
+	qsb_z->setPageStep( pagestep );
 
 	setViewBounds();
 	drawSelf();
@@ -265,10 +282,15 @@ void XZView::drawSelf( void )
 
 	v[0]=v[1]=0.0;
 
-	qp_draw->begin( this );
-	qp_draw->eraseRect( 0, 0, (int)drawwidth, (int)drawheight );
+	if ( qpm_screen->isNull() )
+		return;
+
+	qpm_screen->fill( QColor( 192, 192, 192 ) );
+	if ( !qp_draw->begin( qpm_screen ) )
+		return;
 
 	// draw origin
+	qp_draw->setPen( *colorblack_i );
 	vecWorld2Painter( v, v );
 	qp_draw->drawLine( (int) v[0], 0, (int) v[0], (int)drawheight );             
         qp_draw->drawLine( 0, (int) v[1], (int)drawwidth, (int) v[1] );	
@@ -301,6 +323,8 @@ void XZView::drawSelf( void )
 	}
 	
 	qp_draw->end();
+	qc_drawcolor = NULL;
+	update();
 }
 
 
@@ -309,14 +333,21 @@ void XZView::drawSelf( void )
 //
 void XZView::startDraw( void )
 {
-	qp_draw->begin( this );
-	qp_draw->setClipRect( 0, 0, (int)drawwidth, (int)drawheight );
+	if ( qpm_screen->isNull() )
+		return;
+	if ( !qp_draw->isActive() )
+	{
+		qp_draw->begin( qpm_screen );
+		qp_draw->setClipRect( 0, 0, (int)drawwidth, (int)drawheight );
+	}
 }
 
 void XZView::endDraw( void )
 {
-	qp_draw->end();
-	qc_drawcolor = NULL;	
+	if ( qp_draw->isActive() )
+		qp_draw->end();
+	qc_drawcolor = NULL;
+	update();
 }
 
 void XZView::setColor( QColor *color )
@@ -477,12 +508,19 @@ void XZView::draw3dFace( face_t *f, int shift )
 
 void XZView::screen2Back( void )
 {
-	bitBlt( qpm_backscreen, 0, 0, this, 0, 0, (int)drawwidth, (int)drawheight );
+	if ( !qpm_screen->isNull() )
+		*qpm_backscreen = qpm_screen->copy( 0, 0, qMax( 1, (int)drawwidth ), qMax( 1, (int)drawheight ) );
 }
 
 void XZView::back2Screen( void )
 {
-	bitBlt( this, 0, 0, qpm_backscreen, 0, 0, (int)drawwidth, (int)drawheight );
+	if ( !qpm_backscreen->isNull() && !qpm_screen->isNull() )
+	{
+		QPainter p( qpm_screen );
+		p.drawPixmap( 0, 0, *qpm_backscreen );
+		p.end();
+		update();
+	}
 }
 
 void XZView::vecWorld2Painter( vec2d_t out, vec2d_t in )                     
@@ -563,9 +601,9 @@ void XZView::mouseMoveEvent( QMouseEvent *e )
 
 	printf("XZView::mouseMoveEvent\n");
 
-	ex = e->x();
-	ey = e->y();	
-	s = e->state();
+	ex = (int)e->position().x();
+	ey = (int)e->position().y();	
+	s = xzMouseState( e );
 
 	pos[0] = ex;
 	pos[1] = ey;
@@ -583,9 +621,9 @@ void XZView::mousePressEvent( QMouseEvent *e )
 	int		ex, ey;
 	int		s;
 
-	ex = e->x();
-	ey = e->y();
-	s = e->state() | e->button(); // state enthaelt bei einem press-event nicht die taste
+	ex = (int)e->position().x();
+	ey = (int)e->position().y();
+	s = xzMouseState( e, true );
 
 //	printf("XZView::mousePressEvent button = %d\n", e->button() ); 
 //	printf(" panner pressed at %d, %d\n", ex, ey );
@@ -615,9 +653,9 @@ void XZView::mouseReleaseEvent( QMouseEvent *e )
 	vec2d_t		pos;
 	vec2d_t		snap;
 
-	ex = e->x();
-	ey = e->y();
-	s = e->state();
+	ex = (int)e->position().x();
+	ey = (int)e->position().y();
+	s = xzMouseState( e, true );
 	
 	if ( panflag ) {
 		panflag = false;
@@ -634,6 +672,13 @@ void XZView::mouseReleaseEvent( QMouseEvent *e )
 	}
 }
 
+void XZView::paintEvent( QPaintEvent * )
+{
+	QPainter p( this );
+	if ( qpm_screen && !qpm_screen->isNull() )
+		p.drawPixmap( 0, 0, *qpm_screen );
+}
+
 void XZView::resizeEvent( QResizeEvent * )
 {
 	printf("XZView::resizeEvent\n");
@@ -641,19 +686,23 @@ void XZView::resizeEvent( QResizeEvent * )
 	qsb_x->setGeometry( 0, height()-16, width()-16, 16 );
 	qsb_z->setGeometry( width()-16, 0, 16, height()-16 );
 	
-	drawwidth = width()-16;
-	drawheight = height()-16;
+	drawwidth = qMax( 1, width()-16 );
+	drawheight = qMax( 1, height()-16 );
 
-	qpm_backscreen->resize( (int)drawwidth, (int)drawheight );
+	*qpm_screen = QPixmap( (int)drawwidth, (int)drawheight );
+	qpm_screen->fill( QColor( 192, 192, 192 ) );
+	*qpm_backscreen = QPixmap( (int)drawwidth, (int)drawheight );
 
 //	qp_draw->setClipRect( 0, 0, drawwidth, drawheight );
 
 	setViewBounds();
 	setScrollBarRange();
 	drawSelf();
+	if ( wired_i )
+		wired_i->scheduleRedraw();
 }
 
-void XZView::enterEvent( QEvent * )
+void XZView::enterEvent( QEnterEvent * )
 {
 	printf( "XZView::enterEvent\n" );
 	wired_i->enableAccel();

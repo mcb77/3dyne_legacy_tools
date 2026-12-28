@@ -28,24 +28,24 @@
 #     Matthias C. Berger (mcb77@gmx.de) - initial API and implementation
 #     Simon Berger (simberger@gmail.com) - initial API and implementation
 #-------------------------------------------------------------------------------
-cmake_minimum_required(VERSION 2.8)
+cmake_minimum_required(VERSION 3.16)
+if(POLICY CMP0100)
+    cmake_policy(SET CMP0100 NEW)
+endif()
 
-find_package(Qt3 REQUIRED)
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets HINTS /opt/sbg/qt/x86_64/custom/6.11.1)
 
-MESSAGE( STATUS "QT_INCLUDE_DIR: " ${QT_INCLUDE_DIR} )
-MESSAGE( STATUS "QT_LIBRARIES: " ${QT_LIBRARIES} )
-MESSAGE( STATUS "QT_MOC_EXECUTABLE: " ${QT_MOC_EXECUTABLE} )
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-INCLUDE_DIRECTORIES(
-# ${CMAKE_BINARY_DIR}
-${QT_INCLUDE_DIR}
-${QT_INCLUDE_PATH}
-${GS_UPI_INCLUDE}
+include_directories(
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${GS_UPI_INCLUDE}
 )
 
-SET(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -Wall")
-
-SET( WIRED_MOC_HEADERS 
+set(WIRED_MOC_HEADERS
     Wired.hh
     XZView.hh
     YView.hh
@@ -58,47 +58,38 @@ SET( WIRED_MOC_HEADERS
     ATEdit.hh
 )
 
-set( WIRED_SRCS
-    Wired.cc      
-    XZView.cc     
-    YView.cc      
-    CameraView.cc 
-    WWM.cc        
-    TexBrowser.cc 
-    MoveTool.cc   
+set(WIRED_SRCS
+    Wired.cc
+    XZView.cc
+    YView.cc
+    CameraView.cc
+    WWM.cc
+    TexBrowser.cc
+    MoveTool.cc
     ClipperTool.cc
-    ATBrowser.cc  
-    brush.c       
-    render.c      
-    texture.c     
-    archetype.c   
-    draw_portal.cc 
-    BrushEdit.cc  
-    Customize.cc  
-    EditAble.cc   
-    TestBox.cc    
-    CtrlPoint.cc  
-    shock.c       
-    lib_mesh.c    
-    CSurface.cc   
-    Draw3d.cc     
-    CPoly.cc      
-    ATEdit.cc     
+    ATBrowser.cc
+    brush.c
+    render.c
+    texture.c
+    archetype.c
+    draw_portal.cc
+    BrushEdit.cc
+    Customize.cc
+    EditAble.cc
+    TestBox.cc
+    CtrlPoint.cc
+    shock.c
+    lib_mesh.c
+    CSurface.cc
+    Draw3d.cc
+    CPoly.cc
+    ATEdit.cc
     TexRes.cc
 )
 
-# and finally this will run moc:
-QT_WRAP_CPP( xxx WIRED_MOC_SRCS ${WIRED_MOC_HEADERS} )
+add_executable(wired WIN32 ${WIRED_SRCS} ${WIRED_MOC_HEADERS})
 
+target_compile_options(wired PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall>)
+target_link_libraries(wired PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets gs_upi m)
 
-# we need this to be able to include headers produced by uic in our code
-# (CMAKE_BINARY_DIR holds a path to the build directory, while INCLUDE_DIRECTORIES() works just like INCLUDEPATH from qmake)
-INCLUDE_DIRECTORIES( ${CMAKE_BINARY_DIR} )
-
-# here we instruct CMake to build "sample" executable from all of the source files
-
-add_executable( wired WIN32 ${WIRED_SRCS} ${WIRED_MOC_SRCS})
-
-target_link_libraries(wired ${QT_LIBRARIES} gs_upi  )
-
-INSTALL_TARGETS( /bin wired )
+install(TARGETS wired RUNTIME DESTINATION bin)

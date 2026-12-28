@@ -36,10 +36,10 @@
 #ifndef __ATEdit
 #define __ATEdit
 
-#include <qwidget.h>
-#include <qscrollview.h>
+#include <QWidget>
+#include <QScrollArea>
 
-class ATEdit : public QScrollView
+class ATEdit : public QScrollArea
 {
 	Q_OBJECT
 

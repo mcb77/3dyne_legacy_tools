@@ -39,10 +39,14 @@
 #include <math.h>
 #include <stdlib.h>
 
-#include <qwidget.h>
-#include <qscrollbar.h>
-#include <qpainter.h>
-#include <qpixmap.h>
+#include <QWidget>
+#include <QScrollBar>
+#include <QPainter>
+#include <QPixmap>
+#include <QMouseEvent>
+#include <QEnterEvent>
+#include <QPaintEvent>
+#include <QResizeEvent>
 
 #include "vec.h"
 #include "brush.h"
@@ -123,13 +127,14 @@ protected:
 	void		setViewBounds( void );
 	void		setScrollBarRange( void ); // vbound, sbound
 
-	virtual void	resizeEvent ( QResizeEvent * );
-	virtual void	mouseMoveEvent( QMouseEvent * );
-	virtual void	mousePressEvent( QMouseEvent * );
-	virtual void	mouseReleaseEvent( QMouseEvent * );
+	void	resizeEvent ( QResizeEvent * ) override;
+	void	paintEvent( QPaintEvent * ) override;
+	void	mouseMoveEvent( QMouseEvent * ) override;
+	void	mousePressEvent( QMouseEvent * ) override;
+	void	mouseReleaseEvent( QMouseEvent * ) override;
 
-	virtual void	enterEvent( QEvent * );
-	virtual void	leaveEvent( QEvent * );
+	void	enterEvent( QEnterEvent * ) override;
+	void	leaveEvent( QEvent * ) override;
 
 private slots:
 	void	xScrollSlot( int );
@@ -153,7 +158,8 @@ private:
 	QScrollBar	*qsb_x;
 	QScrollBar	*qsb_z;
 	QPainter	*qp_draw;
-	QColor		*qc_drawcolor; 
+	QColor		*qc_drawcolor;
+	QPixmap		*qpm_screen;
 	QPixmap		*qpm_backscreen;
 	
 	float		scale;

@@ -61,7 +61,7 @@ class ClipperTool : public QObject
 	Q_OBJECT
 
 public:
-	ClipperTool( QObject* parent = NULL, char* name = NULL );
+	ClipperTool( QObject* parent = NULL, const char* name = NULL );
 	~ClipperTool();
 
 	void	reset( void );

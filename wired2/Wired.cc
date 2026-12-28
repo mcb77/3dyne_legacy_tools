@@ -34,16 +34,22 @@
 // Wired.cc
 
 #include <stdio.h>
+#include <locale.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#include <qapplication.h>
-#include <qfiledialog.h>
-#include <qpixmap.h>
-#include <qlabel.h>
-#include <qmessagebox.h>
+#include <QApplication>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFontDatabase>
+#include <QIcon>
+#include <QKeySequence>
+#include <QPixmap>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPushButton>
 #include "b_file.xpm"
 #include "b_save.xpm"
 #include "i_open.xpm"
@@ -85,25 +91,63 @@ ClipBoard	*clipboard_i;
 Draw3d		*draw3d_i;
 TexRes		*texres_i;
 
+namespace {
+constexpr int W_LMB   = static_cast<int>( Qt::LeftButton );
+constexpr int W_RMB   = static_cast<int>( Qt::RightButton );
+constexpr int W_MMB   = static_cast<int>( Qt::MiddleButton );
+constexpr int W_SHIFT = static_cast<int>( Qt::ShiftModifier );
+constexpr int W_CTRL  = static_cast<int>( Qt::ControlModifier );
+}
+
 int main( int argc, char *argv[] )
 {
 //	char cwd[256];
 //	getcwd( cwd, 255 );
 //	printf("cwd: %s\n", cwd);
 
+	if ( !getenv( "QT_QPA_FONTDIR" ) )
+	{
+		const char *fontdirs[] = {
+			"/usr/share/fonts/truetype/dejavu",
+			"/usr/share/fonts/truetype/liberation",
+			"/usr/share/fonts/truetype/ubuntu",
+			"/usr/share/fonts/TTF",
+			"/usr/share/fonts/dejavu",
+			NULL
+		};
+		for ( int i = 0; fontdirs[i]; ++i )
+		{
+			struct stat st;
+			if ( stat( fontdirs[i], &st ) == 0 && S_ISDIR( st.st_mode ) )
+			{
+				setenv( "QT_QPA_FONTDIR", fontdirs[i], 0 );
+				break;
+			}
+		}
+	}
+
 	CDB_StartUp( 0 );
 
 	QApplication	wiredapp( argc, argv );
-	QFont		wiredfont( "Helvetica", 12, QFont::Bold );
-	QColorGroup	wiredcg( QColor( "white" ), QColor( "grey60" ), QColor( "grey70" ), QColor( "grey50" ), QColor( "grey60" ), QColor( "white" ), QColor( "grey60" ));
+	setlocale( LC_NUMERIC, "C" );
+
+	QString family = QStringLiteral( "Helvetica" );
+	const QStringList families = QFontDatabase::families();
+	if ( !families.isEmpty() && !families.contains( family ) )
+	{
+		if ( families.contains( QStringLiteral( "DejaVu Sans" ) ) )
+			family = QStringLiteral( "DejaVu Sans" );
+		else if ( families.contains( QStringLiteral( "Liberation Sans" ) ) )
+			family = QStringLiteral( "Liberation Sans" );
+		else
+			family = families.first();
+	}
+	QFont		wiredfont( family, 9, QFont::Normal );
 
 	Wired		*wired;
 
-//	wiredapp.setPalette( QPalette( wiredcg, wiredcg, wiredcg ));
-	wiredapp.setFont( wiredfont, true );
+	wiredapp.setFont( wiredfont );
 	wired = new Wired();
-
-	wiredapp.setMainWidget( wired );
 
 	wired->show();
 	if( argc >= 2 )
@@ -288,9 +332,11 @@ brush_t* ClipBoard::pasteBrush( void )
 
 
 
-Wired::Wired( QWidget* parent, char* name )
-	: QWidget( parent, name )
+Wired::Wired( QWidget* parent, const char* name )
+	: QWidget( parent )
 {
+	if ( name )
+		setObjectName( name );
 	const char*	zoomnames[] = {
 		"4/1",
 		"2/1",
@@ -339,7 +385,6 @@ Wired::Wired( QWidget* parent, char* name )
 	qlb_grid = 0;
 	qcb_rotstep = 0;
 	qlb_comment = 0;
-	accel = 0;
 
 	qc_brushblack = 0;	// the colors are mode dependent / just names for diffrent selections
 	qc_brushblue = 0;
@@ -350,6 +395,7 @@ Wired::Wired( QWidget* parent, char* name )
 	qc_brushdeco = 0; // shifted
 	qc_arche = 0;
 	qt_paintthread = 0;
+	qt_redraw = 0;
 	ptbrush = 0;
 
 	wwm = 0;
@@ -413,7 +459,9 @@ Wired::Wired( QWidget* parent, char* name )
 	cursor3d_i = new Cursor3d();
 	clipboard_i = new ClipBoard();
 
+	setWindowTitle( "WirED" );
 	brushsetting_wdg_i = new BrushSettingWdg();
+	brushsetting_wdg_i->setWindowTitle( "Brush Settings" );
 	brushsetting_wdg_i->show();
 	brushsetting_wdg_i->setBrushContents( BRUSH_CONTENTS_SOLID );
 //	brushsetting_wdg_i->setSurfaceContents( SURFACE_CONTENTS_CLOSE|SURFACE_CONTENTS_TEXTURE);
@@ -426,139 +474,152 @@ Wired::Wired( QWidget* parent, char* name )
 
 	// paintthread
 	qt_paintthread = new QTimer( this );
+	qt_paintthread->setSingleShot( true );
 	qt_paintthread->stop();
 	connect( qt_paintthread, SIGNAL( timeout() ), this, SLOT( paintThreadSlot() ) );
+
+	qt_redraw = new QTimer( this );
+	qt_redraw->setSingleShot( true );
+	connect( qt_redraw, SIGNAL( timeout() ), this, SLOT( deferredRedrawSlot() ) );
 
 	// GUI
 	editmode = EM_BRUSH;
 	submode_brush = EM_BRUSH_NORMAL;
 
-#if 1
-	accel = new QAccel( this );
+	addAccelKey( Qt::Key_E );	// set submode_brush to EM_BRUSH_EXTRUDE
+	addAccelKey( Qt::Key_E | W_SHIFT ); // set submode_brush to EM_BRUSH_FACESCALE
 
-	accel->insertItem( Key_E );	// set submode_brush to EM_BRUSH_EXTRUDE
-	accel->insertItem( Key_E+SHIFT ); // set submode_brush to EM_BRUSH_FACESCALE
-
-	accel->insertItem( Key_P+CTRL );	// test: pump brush
+	addAccelKey( Qt::Key_P | W_CTRL );	// test: pump brush
 	
-	accel->insertItem( Key_T );	// archetype: draw to-links
-	accel->insertItem( Key_M );	// Mesh mode, CSurface
-	accel->insertItem( Key_M+SHIFT ); // Mesh mode, CPoly 
+	addAccelKey( Qt::Key_T );	// archetype: draw to-links
+	addAccelKey( Qt::Key_M );	// Mesh mode, CSurface
+	addAccelKey( Qt::Key_M | W_SHIFT ); // Mesh mode, CPoly 
 
-	accel->insertItem( Key_B+SHIFT ); // set blue and red to BrushContentsWdg
-	accel->insertItem( Key_F+SHIFT ); // set blue and red to SurfaceContentsWdg
-	accel->insertItem( Key_F+SHIFT+CTRL ); // hack: set all surfaces of solid brushes to closed+textured. This is for easy fixing degenerated solid brushes of early levels 
+	addAccelKey( Qt::Key_B | W_SHIFT ); // set blue and red to BrushContentsWdg
+	addAccelKey( Qt::Key_F | W_SHIFT ); // set blue and red to SurfaceContentsWdg
+	addAccelKey( Qt::Key_F | W_SHIFT | W_CTRL ); // hack: set all surfaces of solid brushes to closed+textured. This is for easy fixing degenerated solid brushes of early levels 
 	
-	accel->insertItem( Key_W ); // 'where' for find brush via unique id     
+	addAccelKey( Qt::Key_W ); // 'where' for find brush via unique id     
 
-	accel->insertItem( Key_S ); // CSG: Substract red - blue
+	addAccelKey( Qt::Key_S ); // CSG: Substract red - blue
 
-	accel->insertItem( Key_Z ); // rotate z +d
-	accel->insertItem( Key_Z+SHIFT ); // rotate z -d
+	addAccelKey( Qt::Key_Z ); // rotate z +d
+	addAccelKey( Qt::Key_Z | W_SHIFT ); // rotate z -d
 
-	accel->insertItem( Key_Y ); // rotate y +d
-	accel->insertItem( Key_Y+SHIFT ); // rotate y -d
+	addAccelKey( Qt::Key_Y ); // rotate y +d
+	addAccelKey( Qt::Key_Y | W_SHIFT ); // rotate y -d
 
-	accel->insertItem( Key_X ); // rotate x +d
-	accel->insertItem( Key_X+SHIFT ); // rotate x -d
+	addAccelKey( Qt::Key_X ); // rotate x +d
+	addAccelKey( Qt::Key_X | W_SHIFT ); // rotate x -d
 
-	accel->insertItem( Key_F1 ); // render cameraview 
-	accel->insertItem( Key_F2 ); // update all views and wire-cameraview
-	accel->insertItem( Key_F3 ); // process brushes
-	accel->insertItem( Key_F4 ); // draw portals
-//	accel->insertItem( Key_F5 ); // render debug-csg-faces
+	addAccelKey( Qt::Key_F1 ); // render cameraview 
+	addAccelKey( Qt::Key_F2 ); // update all views and wire-cameraview
+	addAccelKey( Qt::Key_F3 ); // process brushes
+	addAccelKey( Qt::Key_F4 ); // draw portals
+//	addAccelKey( Qt::Key_F5 ); // render debug-csg-faces
 	
 
-	accel->insertItem( Key_V ); // set Camera viewport
+	addAccelKey( Qt::Key_V ); // set Camera viewport
 
-	accel->insertItem( Key_O ); // copy cursor3d origin to currentpair
-	accel->insertItem( Key_P ); // copy cursor3d delta to currentpair
+	addAccelKey( Qt::Key_O ); // copy cursor3d origin to currentpair
+	addAccelKey( Qt::Key_P ); // copy cursor3d delta to currentpair
 
-	accel->insertItem( Key_A ); // archetype edit
-	accel->insertItem( Key_B ); // set editmode to EM_BRUSH
-	accel->insertItem( Key_C ); // set submode_brush to EM_BRUSH_CLIPPER ( reset clipper-tool )
-	accel->insertItem( Key_C+SHIFT ); // set submode_brush to EM_BRUSH_CLIPPER ( don't reset clipper-tool )
+	addAccelKey( Qt::Key_A ); // archetype edit
+	addAccelKey( Qt::Key_B ); // set editmode to EM_BRUSH
+	addAccelKey( Qt::Key_C ); // set submode_brush to EM_BRUSH_CLIPPER ( reset clipper-tool )
+	addAccelKey( Qt::Key_C | W_SHIFT ); // set submode_brush to EM_BRUSH_CLIPPER ( don't reset clipper-tool )
 
-	accel->insertItem( Key_Space ); // tool-dependend action key
-	accel->insertItem( Key_Space+SHIFT ); // second tool-dependend action key
-	accel->insertItem( Key_Escape ); // tool-dependend reset
+	addAccelKey( Qt::Key_Space ); // tool-dependend action key
+	addAccelKey( Qt::Key_Space | W_SHIFT ); // second tool-dependend action key
+	addAccelKey( Qt::Key_Escape ); // tool-dependend reset
 
-	accel->insertItem( Key_G ); // set status of singlebrush to green
-	accel->insertItem( Key_R ); // set status of singlebrush to red
+	addAccelKey( Qt::Key_G ); // set status of singlebrush to green
+	addAccelKey( Qt::Key_R ); // set status of singlebrush to red
 
-	accel->insertItem( Key_U ); // set status of singlebrush to normal ( _U_nselect )
-	accel->insertItem( Key_U+SHIFT ); // set status of all brushes to normal
+	addAccelKey( Qt::Key_U ); // set status of singlebrush to normal ( _U_nselect )
+	addAccelKey( Qt::Key_U | W_SHIFT ); // set status of all brushes to normal
 
-	accel->insertItem( Key_L ); // delete singlebrush
-	accel->insertItem( Key_L+SHIFT ); // delete singlebrush and red-brushes
+	addAccelKey( Qt::Key_L ); // delete singlebrush
+	addAccelKey( Qt::Key_L | W_SHIFT ); // delete singlebrush and red-brushes
 
-	accel->insertItem( Key_K ); // copy singlebrush
-	accel->insertItem( Key_K+SHIFT ); // copy singlebrush and red-brushes
+	addAccelKey( Qt::Key_K ); // copy singlebrush
+	addAccelKey( Qt::Key_K | W_SHIFT ); // copy singlebrush and red-brushes
 
-	accel->insertItem( Key_K+CTRL ); // copy single brush into clipboard
-	accel->insertItem( Key_I );	// insert single brush from clipboard
+	addAccelKey( Qt::Key_K | W_CTRL ); // copy single brush into clipboard
+	addAccelKey( Qt::Key_I );	// insert single brush from clipboard
 
-	accel->insertItem( Key_F ); // clipper-mode: flip normal, archetype: draw from-links
-	accel->insertItem( Key_F+CTRL ); // set cpoly plane to clippertool plane
-	accel->insertItem( Key_G+CTRL ); // set clippertool plane to cpoly plane
+	addAccelKey( Qt::Key_F ); // clipper-mode: flip normal, archetype: draw from-links
+	addAccelKey( Qt::Key_F | W_CTRL ); // set cpoly plane to clippertool plane
+	addAccelKey( Qt::Key_G | W_CTRL ); // set clippertool plane to cpoly plane
 
 	// revison
-	accel->insertItem( Key_N ); // new object
-	accel->insertItem( Key_N+SHIFT ); // archetype: get unique name key
+	addAccelKey( Qt::Key_N ); // new object
+	addAccelKey( Qt::Key_N | W_SHIFT ); // archetype: get unique name key
 
-	accel->insertItem( Key_F10+CTRL ); // brush-mode: all brushes/faces get new ID
-	accel->insertItem( Key_F9+CTRL ); // move world by cursor3d
+	addAccelKey( Qt::Key_F10 | W_CTRL ); // brush-mode: all brushes/faces get new ID
+	addAccelKey( Qt::Key_F9 | W_CTRL ); // move world by cursor3d
 
+	{
+		QShortcut *sc_open = new QShortcut( QKeySequence( Qt::Key_O | W_CTRL ), this );
+		connect( sc_open, SIGNAL( activated() ), this, SLOT( guiFileOpenSlot() ) );
+		shortcuts.append( sc_open );
 
-	connect( accel, SIGNAL( activated( int ) ), this, SLOT( guiKeySlot( int ) ) );
-#endif
+		QShortcut *sc_quit = new QShortcut( QKeySequence( Qt::Key_Q | W_CTRL ), this );
+		connect( sc_quit, SIGNAL( activated() ), this, SLOT( guiFileQuitSlot() ) );
+		shortcuts.append( sc_quit );
+	}
 
-	qpb_file = new QPushButton( "File", this );      
-//	qpb_file->setStyle( WindowsStyle );
-	qpb_file->setPixmap( QPixmap(( const char** ) b_file ) );
+	qpb_file = new QPushButton( this );
+	{
+		QPixmap pm( (const char**) b_file );
+		qpb_file->setIcon( QIcon( pm ) );
+		qpb_file->setIconSize( pm.size() );
+	}
 	connect( qpb_file, SIGNAL( clicked() ), this, SLOT( guiFileSlot() ) );
 	
-	qpm_filepopup = new QPopupMenu( NULL );
-	qpm_filepopup->insertItem( "New ...", this, SLOT( guiFileNewSlot()));
-	qpm_filepopup->insertSeparator();
-	qpm_filepopup->insertItem( QPixmap(( const char** ) i_open), "Open ...", this, SLOT( guiFileOpenSlot() ));
-	accel->connectItem( accel->insertItem( CTRL+Key_O), this, SLOT( guiFileOpenSlot() ));
-	qpm_filepopup->insertSeparator();
-	qpm_filepopup->insertItem( QPixmap(( const char** ) i_save), "Save", this, SLOT( guiFileSaveSlot()) );
-	qpm_filepopup->insertItem( "Save as ...", this, SLOT( guiFileSaveAsSlot() ));
-	qpm_filepopup->insertSeparator();
-	qpm_filepopup->insertItem( QPixmap(( const char** )i_exit), "Quit", this, SLOT( guiFileQuitSlot() ), CTRL + Key_Q );
-	//qpm_filepopup->setStyle( WindowsStyle );
+	qpm_filepopup = new QMenu( this );
+	qpm_filepopup->addAction( "New ...", this, SLOT( guiFileNewSlot() ) );
+	qpm_filepopup->addSeparator();
+	qpm_filepopup->addAction( QIcon( QPixmap( (const char**) i_open ) ), "Open ...", QKeySequence( Qt::Key_O | W_CTRL ), this, SLOT( guiFileOpenSlot() ) );
+	qpm_filepopup->addSeparator();
+	qpm_filepopup->addAction( QIcon( QPixmap( (const char**) i_save ) ), "Save", this, SLOT( guiFileSaveSlot() ) );
+	qpm_filepopup->addAction( "Save as ...", this, SLOT( guiFileSaveAsSlot() ) );
+	qpm_filepopup->addSeparator();
+	qpm_filepopup->addAction( QIcon( QPixmap( (const char**) i_exit ) ), "Quit", QKeySequence( Qt::Key_Q | W_CTRL ), this, SLOT( guiFileQuitSlot() ) );
 	qpm_filepopup->hide();
 
-	qpb_save = new QPushButton( "Save", this );      
-//	qpb_save->setStyle( WindowsStyle );
-	qpb_save->setPixmap( QPixmap(( const char** ) b_save ) );
-	connect( qpb_save, SIGNAL( clicked() ), this, SLOT( guiFileSaveSlot())); 
+	qpb_save = new QPushButton( this );
+	{
+		QPixmap pm( (const char**) b_save );
+		qpb_save->setIcon( QIcon( pm ) );
+		qpb_save->setIconSize( pm.size() );
+	}
+	connect( qpb_save, SIGNAL( clicked() ), this, SLOT( guiFileSaveSlot() ) ); 
 
 
 	// zoom
 	qcb_zoom = new QComboBox( this );
-	qcb_zoom->insertStrList( zoomnames ); 
-	//qcb_zoom->setStyle( WindowsStyle );
+	for ( int zi = 0; zoomnames[zi]; ++zi )
+		qcb_zoom->addItem( zoomnames[zi] );
 	connect( qcb_zoom, SIGNAL( activated( int ) ), this, SLOT( guiZoomChangedSlot( int ) ) );
 	qlb_zoom = new QLabel( this );
-	qlb_zoom->setPixmap( ( const char** )i_zoom );
+	qlb_zoom->setPixmap( QPixmap( (const char**) i_zoom ) );
 
 	// grid
 	qcb_grid = new QComboBox( this );
-	qcb_grid->insertStrList( gridnames ); 
-	//qcb_zoom->setStyle( WindowsStyle );
+	for ( int gi = 0; gridnames[gi]; ++gi )
+		qcb_grid->addItem( gridnames[gi] );
 	connect( qcb_grid, SIGNAL( activated( int ) ), this, SLOT( guiGridChangedSlot( int ) ) );
 
 	qlb_grid = new QLabel( this );
-	qlb_grid->setPixmap( ( const char** )i_grid );
+	qlb_grid->setPixmap( QPixmap( (const char**) i_grid ) );
 
 
 	// rotstep
 	qcb_rotstep = new QComboBox( this );
-	qcb_rotstep->insertStrList( rotstepnames );
-	qcb_rotstep->setCurrentItem( 8 ); // set to 360/16
+	for ( int ri = 0; rotstepnames[ri]; ++ri )
+		qcb_rotstep->addItem( rotstepnames[ri] );
+	qcb_rotstep->setCurrentIndex( 8 ); // set to 360/16
 
 
 	qlb_comment = new QLabel( this );
@@ -589,8 +650,8 @@ Wired::Wired( QWidget* parent, char* name )
 	// spawn qsplitter between xzview and yview
 
 	qsp_editviews = new QSplitter( this );
-	qsp_editviews->setOrientation( QSplitter::Vertical );
-	qsp_editviews->setOpaqueResize( FALSE ); 
+	qsp_editviews->setOrientation( Qt::Vertical );
+	qsp_editviews->setOpaqueResize( false ); 
 
 	//
 	// spawn editviews 
@@ -662,14 +723,25 @@ Wired::~Wired()
 }
 
 
+void Wired::addAccelKey( int keycomb )
+{
+	QShortcut *sc = new QShortcut( QKeySequence( keycomb ), this );
+	connect( sc, &QShortcut::activated, this, [this, keycomb]() {
+		guiKeySlot( keycomb );
+	} );
+	shortcuts.append( sc );
+}
+
 void Wired::enableAccel( void )
 {
-	accel->setEnabled( TRUE );
+	for ( QShortcut *sc : shortcuts )
+		sc->setEnabled( true );
 }
 
 void Wired::disableAccel( void )
 {
-	accel->setEnabled( FALSE );
+	for ( QShortcut *sc : shortcuts )
+		sc->setEnabled( false );
 }
 
 void Wired::changeEditMode( int mode )
@@ -816,11 +888,27 @@ void Wired::updateViews( void )
 
 void Wired::redrawViews( void )
 {
+	if ( !xzview_i || !yview_i || !wwm_i )
+		return;
 	xzview_i->drawSelf();
 	yview_i->drawSelf();
 	wwm_i->allUpdateFlagsTrue();
 	updateViews();
 	drawSelf();	
+}
+
+void Wired::scheduleRedraw( void )
+{
+	if ( qt_redraw && !qt_redraw->isActive() )
+		qt_redraw->start( 0 );
+}
+
+void Wired::deferredRedrawSlot( void )
+{
+	if ( !xzview_i || !yview_i || !wwm_i )
+		return;
+	setViewBounds();
+	redrawViews();
 }
 
 void Wired::layoutChanged( void )
@@ -931,7 +1019,8 @@ void Wired::loadConfig()
 			printf( "no auto save\n" );
 		} else
 		{
-			qt_autosave->start( saveint * 1000, FALSE );
+			qt_autosave->setSingleShot( false );
+			qt_autosave->start( saveint * 1000 );
 			printf( "setting as intervall to %d sec\n", saveint );
 		}
 	
@@ -939,13 +1028,17 @@ void Wired::loadConfig()
 		posy = CDB_GetIntValue( "wired/main/ypos" );
 		width = CDB_GetIntValue( "wired/main/width" );
 		height = CDB_GetIntValue( "wired/main/height" );
-		setGeometry( posx, posy, width, height );
+		if ( width >= 640 && height >= 480 )
+			setGeometry( posx, posy, width, height );
+		else
+			resize( 1024, 768 );
 
 		string = CDB_GetString( "wired/main/panratio" );
 		if( string != NULL )
 			panratio = atof( string );
 	} else
 	{
+		resize( 1024, 768 );
 		WOSMessage( "no Wired configuration in CDB.\nusing defaults." );
 	}
 }
@@ -954,8 +1047,10 @@ void Wired::loadConfig()
 void Wired::saveConfig()
 {
 	char	panstring[256];
-	CDB_ChangeStringEntry( "wired/wire/load_dir", (char*) wireloaddir->path().latin1() );
-	CDB_ChangeStringEntry( "wired/wire/save_dir", (char*) wiresavedir->path().latin1() );
+	QByteArray load_ba = wireloaddir->path().toLocal8Bit();
+	QByteArray save_ba = wiresavedir->path().toLocal8Bit();
+	CDB_ChangeStringEntry( "wired/wire/load_dir", (char*) load_ba.constData() );
+	CDB_ChangeStringEntry( "wired/wire/save_dir", (char*) save_ba.constData() );
 	CDB_ChangeIntEntry( "wired/main/xpos", x() );
 	CDB_ChangeIntEntry( "wired/main/ypos", y() );
 	CDB_ChangeIntEntry( "wired/main/width", width() );
@@ -2705,9 +2800,16 @@ void Wired::resizeEvent ( QResizeEvent * )
 	layoutChanged();
 }
 
-void Wired::paintEvent ( QPaintEvent * )
+void Wired::paintEvent ( QPaintEvent *e )
 {
-	redrawViews();
+	QWidget::paintEvent( e );
+}
+
+void Wired::closeEvent ( QCloseEvent *e )
+{
+	if ( brushsetting_wdg_i )
+		brushsetting_wdg_i->close();
+	e->accept();
 }
 
 // *****************************************************************************
@@ -3331,7 +3433,7 @@ void Wired::paintThreadSlot()
 		}
 		
 		if ( ptbrush ) {
-			qt_paintthread->start( 1, true );
+			qt_paintthread->start( 1 );
 		} 
 		else
 		{
@@ -3415,7 +3517,7 @@ void Wired::paintThreadSlot()
 		
 		if ( ptbrush )
 		{
-			qt_paintthread->start( 1, true );
+			qt_paintthread->start( 1 );
 		}
 		else
 		{
@@ -3598,16 +3700,13 @@ const float	w_rotstep[] = { 2*M_PI/360.0,	// 1
 				2*M_PI/13.55163962 // atan 0.5
 };
 
-void Wired::guiKeySlot( int item )
+void Wired::guiKeySlot( int keycode )
 {
-	int keycode;
 	vec3d_t		v; // copy of cursor3d, some functions need
-
-	keycode = accel->key( item );
 
 	switch( keycode ) {
 
-	case Key_T:
+	case Qt::Key_T:
 		if ( editmode == EM_ARCHETYPE )
 		{
 			// draw archetype to-links
@@ -3618,22 +3717,22 @@ void Wired::guiKeySlot( int item )
 		}
 		break;
 
-	case Key_M:
+	case Qt::Key_M:
 		printf( "m) Mesh mode, CSurface.\n" );
 		this->changeEditMode( EM_CSURFACE );
 		break;
 
-	case Key_M+SHIFT:
+	case Qt::Key_M | W_SHIFT:
 		printf( "M) Mesh mode, CPoly.\n" );
 		this->changeEditMode( EM_CPOLY );
 		break;
 
-	case Key_B+SHIFT:
+	case Qt::Key_B | W_SHIFT:
 		printf( "B) set blue+red to BrushContentsWdg.\n" );
 		doOverrideBrushContents();
 		break;
 
-	case Key_F+SHIFT:
+	case Qt::Key_F | W_SHIFT:
 		printf( "F) set blue+red to SurfaceContentsWdg.\n" );
 		doOverrideSurfaceContents();
 		break;
@@ -3641,7 +3740,7 @@ void Wired::guiKeySlot( int item )
 		//
 		// hack
 		//
-	case Key_F+SHIFT+CTRL:
+	case Qt::Key_F | W_SHIFT | W_CTRL:
 		printf( "F+SHIFT+CTRL) hack: set all surfaces of solid or deco brushes to closed+textured.\n" );
 		{
 		  brush_t		*b;
@@ -3662,19 +3761,19 @@ void Wired::guiKeySlot( int item )
 		redrawViews();
 		break;
 
-	case Key_F+CTRL:
+	case Qt::Key_F | W_CTRL:
 		printf( "F+CTRL hack: set selected cpoly to clipper tool plane\n" );
 		doCPolyPlaneFromClipper();
 
 		break;
 
-	case Key_G+CTRL:
+	case Qt::Key_G | W_CTRL:
 		printf( "G+CTRL hack: set clipper plane tool from cpoly plane\n" );
 		doCPolyPlaneToClipper();
 
 		break;
 
-	case Key_W:
+	case Qt::Key_W:
 	{
 //		int		i;
 		unique_t	id;
@@ -3706,13 +3805,13 @@ void Wired::guiKeySlot( int item )
 		break;
 	}
 	
-	case Key_F1:
+	case Qt::Key_F1:
 		printf(" f1) render cameraview.\n");
 		cameraview_i->render();
 		
 		break;
 
-	case Key_F2:
+	case Qt::Key_F2:
 		printf(" f2) update all views.\n");
 		// update views...
 		xzview_i->drawSelf();
@@ -3723,19 +3822,19 @@ void Wired::guiKeySlot( int item )
 		wired_i->drawSelf();
 		break;
 
-	case Key_F3:
+	case Qt::Key_F3:
 		printf(" f3) swap xz ...\n");	
 		doSwapWorld();
 		break;
 
-	case Key_F4:
+	case Qt::Key_F4:
 		//
 		// read portal file and draw it
 		//
 		Draw_Trace( prodir );
 		break;
 
-	case Key_F5:
+	case Qt::Key_F5:
 		//
 		// render debug csg-faces
 		//
@@ -3744,7 +3843,7 @@ void Wired::guiKeySlot( int item )
 		
 		break;
 
-	case Key_V:
+	case Qt::Key_V:
 		printf( "v) set camera viewport.\n" );
 		cursor3d_i->get( cameraorigin );
 		cursor3d_i->getTo( cameralookat );
@@ -3758,33 +3857,33 @@ void Wired::guiKeySlot( int item )
 
 		break;
 
-	case Key_O:
+	case Qt::Key_O:
 		printf( "o) copy cursor3d origin to currentpair.\n" );
 		cursor3d_i->get( v );
 		atbrowser_i->changeCurrentValueVec3d( v );
 
 		break;
 
-	case Key_P:
+	case Qt::Key_P:
 		printf( "p) copy cursor3d delta to currentpair.\n" );
 		cursor3d_i->getDelta( v );
 		atbrowser_i->changeCurrentValueVec3d( v );
 
 		break;
 
-	case Key_E:
+	case Qt::Key_E:
 		printf( " e) brush tool mode: extrude\n" );
 		this->changeEditMode( EM_BRUSH );
 		submode_brush = EM_BRUSH_EXTRUDE;
 		break;
 
-	case Key_E+SHIFT:
+	case Qt::Key_E | W_SHIFT:
 		printf( " E) brush tool mode: face scale\n" );
 		this->changeEditMode( EM_BRUSH );
 		submode_brush = EM_BRUSH_FACESCALE;
 		break;
 
-	case Key_C:
+	case Qt::Key_C:
 		printf(" c) clipper tool with reset.\n" );
 		this->changeEditMode( EM_BRUSH );
 //		this->changeEditMode( EM_CLIPPER );
@@ -3792,7 +3891,7 @@ void Wired::guiKeySlot( int item )
 		clippertool_i->reset();
 		break;
 
-	case Key_C+SHIFT:
+	case Qt::Key_C | W_SHIFT:
 		printf(" C) clipper tool without reset.\n" );
 		this->changeEditMode( EM_BRUSH );
 //		this->changeEditMode( EM_CLIPPER );
@@ -3800,18 +3899,18 @@ void Wired::guiKeySlot( int item )
 		break;
 
 
-	case Key_B:
+	case Qt::Key_B:
 		printf(" b) edit brushes.\n" );
 		this->changeEditMode( EM_BRUSH );
 		submode_brush = EM_BRUSH_NORMAL;
 		break;
 
-	case Key_A:
+	case Qt::Key_A:
 		printf(" a) edit archetypes.\n" );
 		this->changeEditMode( EM_ARCHETYPE );
 		break;
 
-	case Key_Space:
+	case Qt::Key_Space:
 		printf(" space) tool dependend action.\n" );
 		
 		if ( editmode == EM_BRUSH /*&& submode_brush == EM_BRUSH_CLIPPER*/ ) 
@@ -3831,7 +3930,7 @@ void Wired::guiKeySlot( int item )
 
 		break;
 
-	case Key_Space+SHIFT:
+	case Qt::Key_Space | W_SHIFT:
 		printf(" space) second tool dependend action.\n" );
 		
 		if ( editmode == EM_BRUSH /*&& submode_brush == EM_BRUSH_CLIPPER*/ ) 
@@ -3847,7 +3946,7 @@ void Wired::guiKeySlot( int item )
 		
 		break;
 
-	case Key_Escape:
+	case Qt::Key_Escape:
 		printf(" esc) tool dependend reset.\n" );
 
 		if ( editmode == EM_BRUSH /*&& submode_brush == EM_BRUSH_CLIPPER*/ ) 
@@ -3857,27 +3956,27 @@ void Wired::guiKeySlot( int item )
 
 		break;
 
-	case Key_G:
+	case Qt::Key_G:
 		printf(" g) add blue to green.\n");
 		doAddToGreen();
 		break;
 
-	case Key_R:
+	case Qt::Key_R:
 		printf(" r) add blue to red.\n");
 		doAddToRed();
 		break;
 
-	case Key_U:
+	case Qt::Key_U:
 		printf(" u) brush status to normal.\n");
 		doAddToNormal();
 		break;
 
-	case Key_U+SHIFT:
+	case Qt::Key_U | W_SHIFT:
 		printf(" U) all brushes to normal status ( deselect all ).\n");
 		doAllAddToNormal();
 		break;
 
-	case Key_L:
+	case Qt::Key_L:
 		if ( editmode == EM_BRUSH )
 		{
 			printf(" l) delete singlebrush.\n");
@@ -3900,11 +3999,11 @@ void Wired::guiKeySlot( int item )
 		}
 		break;
 
-	case Key_L+SHIFT:
+	case Qt::Key_L | W_SHIFT:
 		printf(" L) delete singlebrush and red-brushes.\n");
 		break;
 
-	case Key_K:
+	case Qt::Key_K:
 		if ( editmode == EM_BRUSH )
 		{
 			printf(" k) copy blue brush.\n");
@@ -3928,7 +4027,7 @@ void Wired::guiKeySlot( int item )
 			
 		break;
 
-	case Key_K+CTRL:
+	case Qt::Key_K | W_CTRL:
 		if ( editmode == EM_BRUSH )
 		{
 			printf( " k+ctrl) copy brush to clipboard.\n" );
@@ -3936,7 +4035,7 @@ void Wired::guiKeySlot( int item )
 		}
 		break;
 
-	case Key_I:
+	case Qt::Key_I:
 		if ( editmode == EM_BRUSH )
 		{
 			printf( " i) insert clipboard.\n" );
@@ -3944,7 +4043,7 @@ void Wired::guiKeySlot( int item )
 		}
 		break;
 
-	case Key_F:
+	case Qt::Key_F:
 
 		if ( editmode == EM_ARCHETYPE )
 		{
@@ -3962,7 +4061,7 @@ void Wired::guiKeySlot( int item )
 		break;
 
 // revision
-	case Key_N:
+	case Qt::Key_N:
 
 		//
 		// new objects
@@ -3984,105 +4083,105 @@ void Wired::guiKeySlot( int item )
 		break;
 		
 
-	case Key_N+SHIFT:
+	case Qt::Key_N | W_SHIFT:
 		if ( editmode == EM_ARCHETYPE )
 		{
 			doGetUniqueNameForArche();
 		}
 		break;
 
-	case Key_Y:
+	case Qt::Key_Y:
 		if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_NORMAL )
 		{
-			doRotateBrush( w_rotstep[qcb_rotstep->currentItem()], 0.0, 0.0 );
+			doRotateBrush( w_rotstep[qcb_rotstep->currentIndex()], 0.0, 0.0 );
 		}
 		else if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_CLIPPER )
 		{
-			doRotateSplitPlane( w_rotstep[qcb_rotstep->currentItem()], 0.0, 0.0 );
+			doRotateSplitPlane( w_rotstep[qcb_rotstep->currentIndex()], 0.0, 0.0 );
 		}
 		else if ( editmode == EM_CSURFACE )
 		{
-			doRotateCSurface( w_rotstep[qcb_rotstep->currentItem()], 0.0, 0.0 );
+			doRotateCSurface( w_rotstep[qcb_rotstep->currentIndex()], 0.0, 0.0 );
 		}
 		break;
 
-	case Key_Y+SHIFT:
+	case Qt::Key_Y | W_SHIFT:
 		if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_NORMAL )
 		{
-			doRotateBrush( -w_rotstep[qcb_rotstep->currentItem()], 0.0, 0.0 );
+			doRotateBrush( -w_rotstep[qcb_rotstep->currentIndex()], 0.0, 0.0 );
 		}
 		else if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_CLIPPER )
 		{
-			doRotateSplitPlane( -w_rotstep[qcb_rotstep->currentItem()], 0.0, 0.0 );
+			doRotateSplitPlane( -w_rotstep[qcb_rotstep->currentIndex()], 0.0, 0.0 );
 		}
 		else if ( editmode == EM_CSURFACE )
 		{
-			doRotateCSurface( -w_rotstep[qcb_rotstep->currentItem()], 0.0, 0.0 );
+			doRotateCSurface( -w_rotstep[qcb_rotstep->currentIndex()], 0.0, 0.0 );
 		}
 		break;
 
-	case Key_X:
+	case Qt::Key_X:
 		if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_NORMAL )
 		{
-			doRotateBrush( 0.0, w_rotstep[qcb_rotstep->currentItem()], 0.0 );
+			doRotateBrush( 0.0, w_rotstep[qcb_rotstep->currentIndex()], 0.0 );
 		}
 		else if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_CLIPPER )
 		{
-			doRotateSplitPlane( 0.0, w_rotstep[qcb_rotstep->currentItem()], 0.0 );
+			doRotateSplitPlane( 0.0, w_rotstep[qcb_rotstep->currentIndex()], 0.0 );
 		}
 		else if ( editmode == EM_CSURFACE )
 		{
-			doRotateCSurface( 0.0, w_rotstep[qcb_rotstep->currentItem()], 0.0 );
+			doRotateCSurface( 0.0, w_rotstep[qcb_rotstep->currentIndex()], 0.0 );
 		}
 		break;
 
-	case Key_X+SHIFT:
+	case Qt::Key_X | W_SHIFT:
 		if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_NORMAL )
 		{
-			doRotateBrush( 0.0, -w_rotstep[qcb_rotstep->currentItem()], 0.0 );
+			doRotateBrush( 0.0, -w_rotstep[qcb_rotstep->currentIndex()], 0.0 );
 		}
 		else if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_CLIPPER )
 		{
-			doRotateSplitPlane( 0.0, -w_rotstep[qcb_rotstep->currentItem()], 0.0 );
+			doRotateSplitPlane( 0.0, -w_rotstep[qcb_rotstep->currentIndex()], 0.0 );
 		}
 		else if ( editmode == EM_CSURFACE )
 		{
-			doRotateCSurface( 0.0, -w_rotstep[qcb_rotstep->currentItem()], 0.0 );
+			doRotateCSurface( 0.0, -w_rotstep[qcb_rotstep->currentIndex()], 0.0 );
 		}
 		break;
 
-	case Key_Z:
+	case Qt::Key_Z:
 		if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_NORMAL )
 		{
-			doRotateBrush( 0.0, 0.0, w_rotstep[qcb_rotstep->currentItem()] );
+			doRotateBrush( 0.0, 0.0, w_rotstep[qcb_rotstep->currentIndex()] );
 		} 
 		else if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_CLIPPER )
 		{
-			doRotateSplitPlane( 0.0, 0.0, w_rotstep[qcb_rotstep->currentItem()] );
+			doRotateSplitPlane( 0.0, 0.0, w_rotstep[qcb_rotstep->currentIndex()] );
 		}
 		else if ( editmode == EM_CSURFACE )
 		{
-			doRotateCSurface( 0.0, 0.0, w_rotstep[qcb_rotstep->currentItem()] );
+			doRotateCSurface( 0.0, 0.0, w_rotstep[qcb_rotstep->currentIndex()] );
 		}
 		break;
 
-	case Key_Z+SHIFT:
+	case Qt::Key_Z | W_SHIFT:
 		if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_NORMAL )
 		{
-			doRotateBrush( 0.0, 0.0, -w_rotstep[qcb_rotstep->currentItem()] );
+			doRotateBrush( 0.0, 0.0, -w_rotstep[qcb_rotstep->currentIndex()] );
 		}
 		else if ( editmode == EM_BRUSH && submode_brush == EM_BRUSH_CLIPPER )
 		{
-			doRotateSplitPlane( 0.0, 0.0, -w_rotstep[qcb_rotstep->currentItem()] );
+			doRotateSplitPlane( 0.0, 0.0, -w_rotstep[qcb_rotstep->currentIndex()] );
 		}
 		else if ( editmode == EM_CSURFACE )
 		{
-			doRotateCSurface( 0.0, 0.0, -w_rotstep[qcb_rotstep->currentItem()] );
+			doRotateCSurface( 0.0, 0.0, -w_rotstep[qcb_rotstep->currentIndex()] );
 		}
 		break;
 
 
-	case Key_S:
+	case Qt::Key_S:
 		clippertool_i->csgBrushes();
 		redrawViews();
 		break;
@@ -4090,7 +4189,7 @@ void Wired::guiKeySlot( int item )
 
 		// test & development stuff
 
-	case Key_P+CTRL:	// pump blue brush
+	case Qt::Key_P | W_CTRL:	// pump blue brush
 		if ( editmode == EM_BRUSH )
 		{
 			brush_t		*b;
@@ -4116,7 +4215,7 @@ void Wired::guiKeySlot( int item )
 		}
 		break;
 
-	case Key_F10+CTRL:
+	case Qt::Key_F10 | W_CTRL:
 		if ( editmode == EM_BRUSH )
 		{
 			printf( "F10+CTRL: all brushes/faces get new ID\n" );
@@ -4135,7 +4234,7 @@ void Wired::guiKeySlot( int item )
 		}
 		break;
 
-	case Key_F9+CTRL:
+	case Qt::Key_F9 | W_CTRL:
 	{
 		vec3d_t		dir;
 
@@ -4184,7 +4283,7 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 	{
 		
 		// all submodes can select
-		if ( type == 0 && buttonstate == RightButton )
+		if ( type == 0 && buttonstate == W_RMB )
 		{
 //			selecttool_i -> pressSlot( pos );
 			vec3d_t		start, dir;
@@ -4200,63 +4299,63 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		if ( submode_brush == EM_BRUSH_NORMAL )
 		{
 			
-			if ( type == 0 && buttonstate == (LeftButton | ControlButton ) )
+			if ( type == 0 && buttonstate == (W_LMB | W_CTRL ) )
 				movetool_i -> xzPressSlot( snap, SELECT_BLUE );
 			
-			if ( type == 1 && buttonstate == (LeftButton | ControlButton ) )
+			if ( type == 1 && buttonstate == (W_LMB | W_CTRL ) )
 				movetool_i -> xzDragSlot( snap, SELECT_BLUE );
 			
-			if ( type == 2 && buttonstate == (LeftButton | ControlButton ) )
+			if ( type == 2 && buttonstate == (W_LMB | W_CTRL ) )
 				movetool_i -> xzReleaseSlot( snap, SELECT_BLUE );
 			
 			
-			if ( type == 0 && buttonstate == (LeftButton | ControlButton | ShiftButton ) )
+			if ( type == 0 && buttonstate == (W_LMB | W_CTRL | W_SHIFT ) )
 				movetool_i -> xzPressSlot( snap, SELECT_BLUE | SELECT_RED );
 			
-			if ( type == 1 && buttonstate == (LeftButton | ControlButton | ShiftButton ) )
+			if ( type == 1 && buttonstate == (W_LMB | W_CTRL | W_SHIFT ) )
 				movetool_i -> xzDragSlot( snap, SELECT_BLUE | SELECT_RED );
 			
-			if ( type == 2 && buttonstate == (LeftButton | ControlButton | ShiftButton ) )
+			if ( type == 2 && buttonstate == (W_LMB | W_CTRL | W_SHIFT ) )
 				movetool_i -> xzReleaseSlot( snap, SELECT_BLUE | SELECT_RED );
 			
 			
-			if ( type == 0 && buttonstate == ( MidButton | ControlButton ) )
+			if ( type == 0 && buttonstate == ( W_MMB | W_CTRL ) )
 				movetool_i -> Face_xzPressSlot( snap, SELECT_BLUE );
 			
-			if ( type == 1 && buttonstate == ( MidButton | ControlButton ) )
+			if ( type == 1 && buttonstate == ( W_MMB | W_CTRL ) )
 				movetool_i -> Face_xzDragSlot( snap, SELECT_BLUE );
 			
-			if ( type == 2 && buttonstate == ( MidButton | ControlButton ) )
+			if ( type == 2 && buttonstate == ( W_MMB | W_CTRL ) )
 				movetool_i -> Face_xzReleaseSlot( snap, SELECT_BLUE );
 			
-			if ( type == 0 && buttonstate == ( MidButton | ControlButton | ShiftButton ) )
+			if ( type == 0 && buttonstate == ( W_MMB | W_CTRL | W_SHIFT ) )
 				movetool_i -> Face_xzPressSlot( snap, SELECT_BLUE | SELECT_RED );
 			
-			if ( type == 1 && buttonstate == ( MidButton | ControlButton | ShiftButton ) )
+			if ( type == 1 && buttonstate == ( W_MMB | W_CTRL | W_SHIFT ) )
 				movetool_i -> Face_xzDragSlot( snap, SELECT_BLUE | SELECT_RED );
 			
-			if ( type == 2 && buttonstate == ( MidButton | ControlButton | ShiftButton ) )
+			if ( type == 2 && buttonstate == ( W_MMB | W_CTRL | W_SHIFT ) )
 				movetool_i -> Face_xzReleaseSlot( snap, SELECT_BLUE | SELECT_RED );
 		}
 		
 #if 0
 		if ( submode_brush == EM_BRUSH_CLIPPER )
 		{
-			if ( type == 0 && buttonstate == LeftButton )
+			if ( type == 0 && buttonstate == W_LMB )
 				clippertool_i -> xzPressSlot( snap );
 		}
 #endif
 		if ( submode_brush == EM_BRUSH_NORMAL )
 		{
 			// test set plane point with left+shift
-			if ( type == 0 && buttonstate == (LeftButton | ShiftButton ) )
+			if ( type == 0 && buttonstate == (W_LMB | W_SHIFT ) )
 				clippertool_i -> xzPressSlot( snap );
 		}
 			
 	}
 	else if ( editmode == EM_ARCHETYPE ) 
 	{
-		if ( type == 0 && buttonstate == RightButton )
+		if ( type == 0 && buttonstate == W_RMB )
 		{
 //			atbrowser_i -> xzSelectSlot( pos );
 			vec3d_t		start, dir;
@@ -4269,18 +4368,18 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			doSelectArche( start, dir );
 		}
 
-		if ( type == 0 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 0 && buttonstate == (W_LMB | W_CTRL ) )
 			atbrowser_i -> pressSlot( snap3 );
 
-		if ( type == 1 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 1 && buttonstate == (W_LMB | W_CTRL ) )
 			atbrowser_i -> dragSlot( snap3 );
 
-		if ( type == 2 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 2 && buttonstate == (W_LMB | W_CTRL ) )
 			atbrowser_i -> releaseSlot( snap3 );
 	}
 	else if ( editmode == EM_TESTBOX )
 	{
-		if ( type == 0 && buttonstate == RightButton )
+		if ( type == 0 && buttonstate == W_RMB )
 		{
 			vec3d_t		start, dir;
 			Vec3dInit( start, pos[0], 8000.0, pos[1] );
@@ -4288,19 +4387,19 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			doSelectTestBox( start, dir );
 		}
 
-		if ( type == 0 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 0 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			TestBoxIterator		*iter;
 			iter = new TestBoxIterator( wwm_i->getFirstTestBox(), new TestBoxChecker_select( SELECT_BLUE ) );
 			movetool_i -> startMoveCycle( iter, snap3 );
 		}
 
-		if ( type == 1 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 1 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> dragMoveCycle( snap3 );
 		}
 		
-		if ( type == 2 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 2 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> finishMoveCycle( snap3 );
 		}
@@ -4311,7 +4410,7 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 	{
 
 		// CSurface stuff
-		if ( type == 0 && buttonstate == RightButton )
+		if ( type == 0 && buttonstate == W_RMB )
 		{
 			vec3d_t		start, dir;
 			Vec3dInit( start, pos[0], 8000.0, pos[1] );
@@ -4319,26 +4418,26 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			doSelectCSurface( start, dir );
 		}
 		
-		if ( type == 0 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 0 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			CSurfaceIterator		*iter;
 			iter = new CSurfaceIterator( wwm_i->getFirstCSurface(),new CSurfaceChecker_select( SELECT_BLUE ) );
 			movetool_i -> startMoveCycle( iter, snap3 );
 		}
 
-		if ( type == 1 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 1 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> dragMoveCycle( snap3 );
 		}
 		
-		if ( type == 2 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 2 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> finishMoveCycle( snap3 );
 		}
 		
 		// CtrlPoint stuff
 		
-		if ( type == 0 && buttonstate == ( RightButton | ControlButton ) )
+		if ( type == 0 && buttonstate == ( W_RMB | W_CTRL ) )
 		{
 			vec3d_t		start, dir;
 			Vec3dInit( start, pos[0], 8000.0, pos[1] );
@@ -4346,7 +4445,7 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			doSelectCSurfaceCtrlPoint( start, dir );			
 		}
 
-		if ( type == 0 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 0 && buttonstate == ( W_MMB | W_CTRL ) )
 		{
 			// search blue CSurface
 			CSurfaceIterator	csiter( wwm_i->getFirstCSurface(), new CSurfaceChecker_select( SELECT_BLUE ) );
@@ -4365,12 +4464,12 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			movetool_i->startMoveCycle( cpiter, snap3 );
 		}
 
-		if ( type == 1 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 1 && buttonstate == ( W_MMB | W_CTRL ) )
 		{
 			movetool_i->dragMoveCycle( snap3 );
 		}
 		
-		if ( type == 2 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 2 && buttonstate == ( W_MMB | W_CTRL ) )
 		{			
 			// recalc bb
 			CSurfaceIterator	csi( wwm_i->getFirstCSurface(), new CSurfaceChecker_select( SELECT_BLUE ) );
@@ -4390,7 +4489,7 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		//
 		// CPoly select
 		//
-		if ( type == 0 && buttonstate == RightButton )
+		if ( type == 0 && buttonstate == W_RMB )
 		{
 			vec3d_t		start, dir;
 			Vec3dInit( start, pos[0], 8000.0, pos[1] );
@@ -4401,19 +4500,19 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		//
 		// CPoly move
  		//
-		if ( type == 0 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 0 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			CPolyIterator		*iter;
 			iter = new CPolyIterator( wwm_i->getFirstCPoly(),new CPolyChecker_select( SELECT_BLUE ) );
 			movetool_i -> startMoveCycle( iter, snap3 );
 		}
 
-		if ( type == 1 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 1 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> dragMoveCycle( snap3 );
 		}
 		
-		if ( type == 2 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 2 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> finishMoveCycle( snap3 );
 		}
@@ -4421,7 +4520,7 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		//
 		// CtrlPoint select
 		//
-		if ( type == 0 && buttonstate == ( RightButton | ControlButton ) )
+		if ( type == 0 && buttonstate == ( W_RMB | W_CTRL ) )
 		{
 			vec3d_t		start, dir;
 			Vec3dInit( start, pos[0], 8000.0, pos[1] );
@@ -4433,7 +4532,7 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		//
 		// CtrlPoint move
 		//
-		if ( type == 0 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 0 && buttonstate == ( W_MMB | W_CTRL ) )
 		{
 			// search blue CPoly
 			CPolyIterator	csiter( wwm_i->getFirstCPoly(), new CPolyChecker_select( SELECT_BLUE ) );
@@ -4452,12 +4551,12 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			movetool_i->startMoveCycle( cpiter, snap3 );
 		}
 
-		if ( type == 1 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 1 && buttonstate == ( W_MMB | W_CTRL ) )
 		{
 			movetool_i->dragMoveCycle( snap3 );
 		}
 		
-		if ( type == 2 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 2 && buttonstate == ( W_MMB | W_CTRL ) )
 		{
 			// recalc bb
 			CPolyIterator	csi( wwm_i->getFirstCPoly(), new CPolyChecker_select( SELECT_BLUE ) );
@@ -4478,7 +4577,7 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 	//
 
 	// origin
-	if ( type == 0 && buttonstate == LeftButton )
+	if ( type == 0 && buttonstate == W_LMB )
 	{
 		printf( "set cursor\n" );
 		cursor3d_i->setX( snap[0] );
@@ -4499,7 +4598,7 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 	}
 
 	// to
-	if ( type == 0 && buttonstate == MidButton )
+	if ( type == 0 && buttonstate == W_MMB )
 	{
 		cursor3d_i->setXTo( snap[0] );
 		cursor3d_i->setZTo( snap[1] );
@@ -4512,7 +4611,7 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 	}
 #if 0	
 	// checker is mode independent
-	if ( type == 0 && buttonstate == (LeftButton | ShiftButton ) ) {
+	if ( type == 0 && buttonstate == (W_LMB | W_SHIFT ) ) {
 		zchecker = snap[1];
 		xzview_i->drawSelf();
 		wwm_i->allUpdateFlagsTrue();
@@ -4522,7 +4621,7 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 
 #if 0	
 	// camera is mode independent
-	if ( type == 0 && buttonstate == ( MidButton | ShiftButton ) ) {
+	if ( type == 0 && buttonstate == ( W_MMB | W_SHIFT ) ) {
 		cameraorigin[0] = snap[0];
 		cameraorigin[1] = getYChecker();
 		cameraorigin[2] = snap[1];
@@ -4536,7 +4635,7 @@ void Wired::xzMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			 cameraorigin[2] );
 		printComment( text );
 	}
-	if ( type == 2 && buttonstate == ( RightButton | ShiftButton ) ) {
+	if ( type == 2 && buttonstate == ( W_RMB | W_SHIFT ) ) {
 		cameralookat[0] = snap[0];
 		cameralookat[1] = getYChecker();
 		cameralookat[2] = snap[1];
@@ -4583,7 +4682,7 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 	if ( editmode == EM_BRUSH ) {
 
 		// all submodes can select
-		if ( type == 0 && buttonstate == RightButton )
+		if ( type == 0 && buttonstate == W_RMB )
 		{
 //			selecttool_i -> pressSlot( pos );
 			vec3d_t		start, dir;
@@ -4600,61 +4699,61 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		{
 
 			
-			if ( type == 0 && buttonstate == (LeftButton | ControlButton ) )
+			if ( type == 0 && buttonstate == (W_LMB | W_CTRL ) )
 				movetool_i -> yPressSlot( snap, SELECT_BLUE );
 			
-			if ( type == 1 && buttonstate == (LeftButton | ControlButton ) )
+			if ( type == 1 && buttonstate == (W_LMB | W_CTRL ) )
 				movetool_i -> yDragSlot( snap, SELECT_BLUE  );
 			
-			if ( type == 2 && buttonstate == (LeftButton | ControlButton ) )
+			if ( type == 2 && buttonstate == (W_LMB | W_CTRL ) )
 				movetool_i -> yReleaseSlot( snap, SELECT_BLUE  );
 			
-			if ( type == 0 && buttonstate == (LeftButton | ControlButton | ShiftButton ) )
+			if ( type == 0 && buttonstate == (W_LMB | W_CTRL | W_SHIFT ) )
 				movetool_i -> yPressSlot( snap, SELECT_BLUE | SELECT_RED  );
 			
-			if ( type == 1 && buttonstate == (LeftButton | ControlButton  | ShiftButton) )
+			if ( type == 1 && buttonstate == (W_LMB | W_CTRL  | W_SHIFT) )
 				movetool_i -> yDragSlot( snap, SELECT_BLUE | SELECT_RED );
 			
-			if ( type == 2 && buttonstate == (LeftButton | ControlButton | ShiftButton ) )
+			if ( type == 2 && buttonstate == (W_LMB | W_CTRL | W_SHIFT ) )
 				movetool_i -> yReleaseSlot( snap, SELECT_BLUE | SELECT_RED );
 			
 			
-			if ( type == 0 && buttonstate == ( MidButton | ControlButton ) )
+			if ( type == 0 && buttonstate == ( W_MMB | W_CTRL ) )
 				movetool_i -> Face_yPressSlot( snap, SELECT_BLUE );
 			
-			if ( type == 1 && buttonstate == ( MidButton | ControlButton ) )
+			if ( type == 1 && buttonstate == ( W_MMB | W_CTRL ) )
 				movetool_i -> Face_yDragSlot( snap, SELECT_BLUE );
 			
-			if ( type == 2 && buttonstate == ( MidButton | ControlButton ) )
+			if ( type == 2 && buttonstate == ( W_MMB | W_CTRL ) )
 				movetool_i -> Face_yReleaseSlot( snap, SELECT_BLUE );
 			
-			if ( type == 0 && buttonstate == ( MidButton | ControlButton | ShiftButton ) )
+			if ( type == 0 && buttonstate == ( W_MMB | W_CTRL | W_SHIFT ) )
 				movetool_i -> Face_yPressSlot( snap, SELECT_BLUE | SELECT_RED );
 			
-			if ( type == 1 && buttonstate == ( MidButton | ControlButton | ShiftButton ) )
+			if ( type == 1 && buttonstate == ( W_MMB | W_CTRL | W_SHIFT ) )
 				movetool_i -> Face_yDragSlot( snap, SELECT_BLUE  | SELECT_RED);
 			
-			if ( type == 2 && buttonstate == ( MidButton | ControlButton | ShiftButton ) )
+			if ( type == 2 && buttonstate == ( W_MMB | W_CTRL | W_SHIFT ) )
 				movetool_i -> Face_yReleaseSlot( snap, SELECT_BLUE | SELECT_RED );
 		}
 	
 #if 0
 		if ( submode_brush == EM_BRUSH_CLIPPER ) 
 		{
-			if ( type == 0 && buttonstate == LeftButton )
+			if ( type == 0 && buttonstate == W_LMB )
 				clippertool_i -> yPressSlot( snap );
 		}
 #endif
 		if ( submode_brush == EM_BRUSH_NORMAL ) 
 		{
-			if ( type == 0 && buttonstate == (LeftButton | ShiftButton ) )
+			if ( type == 0 && buttonstate == (W_LMB | W_SHIFT ) )
 				clippertool_i -> yPressSlot( snap );
 		}
 	}
 	
 	else if ( editmode == EM_ARCHETYPE ) 
 	{
-		if ( type == 0 && buttonstate == RightButton )
+		if ( type == 0 && buttonstate == W_RMB )
 		{
 //			atbrowser_i -> SelectSlot( pos );
 			vec3d_t		start, dir;
@@ -4667,19 +4766,19 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			doSelectArche( start, dir );
 		}
 
-		if ( type == 0 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 0 && buttonstate == (W_LMB | W_CTRL ) )
 			atbrowser_i -> pressSlot( snap3 );
 
-		if ( type == 1 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 1 && buttonstate == (W_LMB | W_CTRL ) )
 			atbrowser_i -> dragSlot( snap3 );
 
-		if ( type == 2 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 2 && buttonstate == (W_LMB | W_CTRL ) )
 			atbrowser_i -> releaseSlot( snap3 );
 	}
 	else if ( editmode == EM_TESTBOX )
 	{
 		
-		if ( type == 0 && buttonstate == RightButton )
+		if ( type == 0 && buttonstate == W_RMB )
 		{
 			vec3d_t		start, dir;
 			Vec3dInit( start, pos[0], pos[1], 8000.0 );
@@ -4687,19 +4786,19 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			doSelectTestBox( start, dir );
 		}
 
-		if ( type == 0 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 0 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			TestBoxIterator		*iter;
 			iter = new TestBoxIterator( wwm_i->getFirstTestBox(), new TestBoxChecker_select( SELECT_BLUE ) );
 			movetool_i -> startMoveCycle( iter, snap3 );
 		}
 		
-		if ( type == 1 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 1 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> dragMoveCycle( snap3 );
 		}
 		
-		if ( type == 2 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 2 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> finishMoveCycle( snap3 );
 		}		
@@ -4709,7 +4808,7 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		//
 		// CSurface select
 		//
-		if ( type == 0 && buttonstate == RightButton )
+		if ( type == 0 && buttonstate == W_RMB )
 		{
 			vec3d_t		start, dir;
 			Vec3dInit( start, pos[0], pos[1], 8000.0 );
@@ -4720,25 +4819,25 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		//
 		// CSurface move
 		//
-		if ( type == 0 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 0 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			CSurfaceIterator		*iter;
 			iter = new CSurfaceIterator( wwm_i->getFirstCSurface(), new CSurfaceChecker_select( SELECT_BLUE ) );
 			movetool_i -> startMoveCycle( iter, snap3 );
 		}
 		
-		if ( type == 1 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 1 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> dragMoveCycle( snap3 );
 		}
 		
-		if ( type == 2 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 2 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> finishMoveCycle( snap3 );
 		}				
 
 		// CtrlPoints
-		if ( type == 0 && buttonstate == ( RightButton | ControlButton ) )
+		if ( type == 0 && buttonstate == ( W_RMB | W_CTRL ) )
 		{
 			vec3d_t		start, dir;
 			Vec3dInit( start, pos[0], pos[1], 8000.0 );
@@ -4746,7 +4845,7 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			doSelectCSurfaceCtrlPoint( start, dir );
 		}
 
-		if ( type == 0 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 0 && buttonstate == ( W_MMB | W_CTRL ) )
 		{
 			// search blue CSurface
 			CSurfaceIterator	csiter( wwm_i->getFirstCSurface(), new CSurfaceChecker_select( SELECT_BLUE ) );
@@ -4765,12 +4864,12 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			movetool_i->startMoveCycle( cpiter, snap3 );
 		}
 
-		if ( type == 1 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 1 && buttonstate == ( W_MMB | W_CTRL ) )
 		{
 			movetool_i->dragMoveCycle( snap3 );
 		}
 		
-		if ( type == 2 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 2 && buttonstate == ( W_MMB | W_CTRL ) )
 		{
 			// recalc bb
 			CSurfaceIterator	csi( wwm_i->getFirstCSurface(), new CSurfaceChecker_select( SELECT_BLUE ) );
@@ -4790,7 +4889,7 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		//
 		// CPoly select
 		//
-		if ( type == 0 && buttonstate == RightButton )
+		if ( type == 0 && buttonstate == W_RMB )
 		{
 			vec3d_t		start, dir;
 			Vec3dInit( start, pos[0], pos[1], 8000.0 );
@@ -4801,19 +4900,19 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		//
 		// CPoly move
 		//
-		if ( type == 0 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 0 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			CPolyIterator		*iter;
 			iter = new CPolyIterator( wwm_i->getFirstCPoly(), new CPolyChecker_select( SELECT_BLUE ) );
 			movetool_i -> startMoveCycle( iter, snap3 );
 		}
 		
-		if ( type == 1 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 1 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> dragMoveCycle( snap3 );
 		}
 		
-		if ( type == 2 && buttonstate == (LeftButton | ControlButton ) )
+		if ( type == 2 && buttonstate == (W_LMB | W_CTRL ) )
 		{
 			movetool_i -> finishMoveCycle( snap3 );
 		}				
@@ -4821,7 +4920,7 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		//
 		// CPoly CtrlPoint select
 		//
-		if ( type == 0 && buttonstate == ( RightButton | ControlButton ) )
+		if ( type == 0 && buttonstate == ( W_RMB | W_CTRL ) )
 		{
 			vec3d_t		start, dir;
 			Vec3dInit( start, pos[0], pos[1], 8000.0 );
@@ -4832,7 +4931,7 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 		//
 		// CtrlPoint move
 		//
-		if ( type == 0 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 0 && buttonstate == ( W_MMB | W_CTRL ) )
 		{
 			// search blue CPoly
 			CPolyIterator	csiter( wwm_i->getFirstCPoly(), new CPolyChecker_select( SELECT_BLUE ) );
@@ -4851,12 +4950,12 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 			movetool_i->startMoveCycle( cpiter, snap3 );
 		}
 
-		if ( type == 1 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 1 && buttonstate == ( W_MMB | W_CTRL ) )
 		{
 			movetool_i->dragMoveCycle( snap3 );
 		}
 		
-		if ( type == 2 && buttonstate == ( MidButton | ControlButton ) )
+		if ( type == 2 && buttonstate == ( W_MMB | W_CTRL ) )
 		{
 			// recalc bb
 			CPolyIterator	csi( wwm_i->getFirstCPoly(), new CPolyChecker_select( SELECT_BLUE ) );
@@ -4878,7 +4977,7 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 	//
 
 	// origin
-	if ( type == 0 && buttonstate == LeftButton )
+	if ( type == 0 && buttonstate == W_LMB )
 	{
 		printf( "set cursor\n" );
 		cursor3d_i->setX( snap[0] );
@@ -4900,7 +4999,7 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 	}
 
 	// to
-	if ( type == 0 && buttonstate == MidButton )
+	if ( type == 0 && buttonstate == W_MMB )
 	{
 		cursor3d_i->setXTo( snap[0] );
 		cursor3d_i->setYTo( snap[1] );
@@ -4914,7 +5013,7 @@ void Wired::yMouseEventSlot( int type, int state, Vec2 _snap, Vec2 _pos )
 
 #if 0
 	// checker is mode independent
-	if ( type == 0 && buttonstate == (LeftButton | ShiftButton ) ) {
+	if ( type == 0 && buttonstate == (W_LMB | W_SHIFT ) ) {
 		ychecker = snap[1];
 		yview_i->drawSelf();
 		wwm_i->allUpdateFlagsTrue();
@@ -4942,41 +5041,41 @@ void Wired::cameraRaySlot( int type, int state, Vec3 _from, Vec3 _to )	// to = d
 
 	if ( editmode == EM_BRUSH )
 	{
-		if ( buttonstate == ( LeftButton | ControlButton ) )
+		if ( buttonstate == ( W_LMB | W_CTRL ) )
 		{
 			// the ray selects a single brush
 			printf( "ray select\n" );
 			doSelectBrush( from, to );
 		}
 		
-		if ( submode_brush == EM_BRUSH_NORMAL && buttonstate == ( LeftButton ) )
+		if ( submode_brush == EM_BRUSH_NORMAL && buttonstate == ( W_LMB ) )
 		{
 			// copy current texdef to ray face
 //		texdef_i->currentTexDefToRayFaceSlot( from, to );
 			doGetBrushSettingWdg( from, to );
 		}
 
-		if ( submode_brush == EM_BRUSH_EXTRUDE && buttonstate == ( LeftButton ) )
+		if ( submode_brush == EM_BRUSH_EXTRUDE && buttonstate == ( W_LMB ) )
 		{
 			doExtrudeBrushFromFace( from, to );
 		}
 
-		if ( submode_brush == EM_BRUSH_FACESCALE && buttonstate == ( LeftButton ) )
+		if ( submode_brush == EM_BRUSH_FACESCALE && buttonstate == ( W_LMB ) )
 		{
 			doScaleFace( from, to, 10.0 );
 		}
 
-		if ( submode_brush == EM_BRUSH_FACESCALE && buttonstate == ( RightButton ) )
+		if ( submode_brush == EM_BRUSH_FACESCALE && buttonstate == ( W_RMB ) )
 		{
 			doScaleFace( from, to, -10.0 );
 		}
 		
-		if ( submode_brush == EM_BRUSH_NORMAL && buttonstate == ( RightButton ) )
+		if ( submode_brush == EM_BRUSH_NORMAL && buttonstate == ( W_RMB ) )
 		{
 			doSetBrushSettingWdg( from, to );
 		}
 		
-		if ( submode_brush == EM_BRUSH_NORMAL && buttonstate == ( RightButton | ControlButton ) )
+		if ( submode_brush == EM_BRUSH_NORMAL && buttonstate == ( W_RMB | W_CTRL ) )
 		{
 			doSetSplitPlaneFromFace( from, to );
 		}
@@ -4984,7 +5083,7 @@ void Wired::cameraRaySlot( int type, int state, Vec3 _from, Vec3 _to )	// to = d
 
 	else if ( editmode == EM_CSURFACE )
 	{
-		if ( buttonstate == ( RightButton | ControlButton ) )
+		if ( buttonstate == ( W_RMB | W_CTRL ) )
 		{
 			// create csurface from face
 			doCreateCSurfaceFromFace( from, to );
@@ -4993,18 +5092,18 @@ void Wired::cameraRaySlot( int type, int state, Vec3 _from, Vec3 _to )	// to = d
 
 	else if ( editmode == EM_CPOLY )
 	{
-		if ( buttonstate == ( RightButton | ControlButton ) )
+		if ( buttonstate == ( W_RMB | W_CTRL ) )
 		{
 			// create cpoly from face
 			doCreateCPolyFromFace( from, to );
 		}
 
-		if ( buttonstate == ( RightButton ) )
+		if ( buttonstate == ( W_RMB ) )
 		{
 			doSetBrushSettingWdg_CPoly( from, to );
 		}
 
-		if ( buttonstate == ( LeftButton ) )
+		if ( buttonstate == ( W_LMB ) )
 		{
 			doGetBrushSettingWdg_CPoly( from, to );
 		}
@@ -5019,7 +5118,8 @@ void Wired::newWireProject( const char *arg_wirename )
 	char	relname[256];
 	
 	strcpy( wirename, arg_wirename );
-	strcpy( ( char * )tmp, ( const char * )wiresavedir->path() );
+	QByteArray save_ba = wiresavedir->path().toLocal8Bit();
+	strcpy( tmp, save_ba.constData() );
 
 	printf( "new project: dir: %s wire: %s\n", tmp, wirename );
 
@@ -5077,8 +5177,20 @@ void Wired::loadWire( const char *arg_wirename )
 		printf( "null pointer\n" );
 		return;
 	}
-	strcpy( wirename, arg_wirename );
-	strcpy( ( char * )tmp, ( const char * )wireloaddir->path() );
+
+	QFileInfo fi( QString::fromLocal8Bit( arg_wirename ) );
+	if ( fi.isAbsolute() || strchr( arg_wirename, '/' ) )
+	{
+		wireloaddir->setPath( fi.absolutePath() );
+		strcpy( wirename, fi.absoluteFilePath().toLocal8Bit().constData() );
+	}
+	else
+	{
+		strcpy( wirename, arg_wirename );
+	}
+
+	QByteArray load_ba = wireloaddir->path().toLocal8Bit();
+	strcpy( tmp, load_ba.constData() );
 
 	printf( ".wire path: %s, name: %s\n", tmp, wirename );
 
@@ -5090,10 +5202,15 @@ void Wired::loadWire( const char *arg_wirename )
 	}
 
 	ts = BeginTokenStream( wirename );
+	if ( !ts )
+	{
+		WOSMessage( "cannot open file %s\n", wirename );
+		return;
+	}
 	GetToken( ts );
 	if( strlen( ts->token ) > 255 )
 	{
-		WOSMessage( "file %s broken.\nfirst token > 255\ncannot open file\n" );
+		WOSMessage( "file %s broken.\nfirst token > 255\ncannot open file\n", wirename );
 		EndTokenStream( ts );
 		return;
 	}
@@ -5102,7 +5219,7 @@ void Wired::loadWire( const char *arg_wirename )
 	GetToken( ts );
 	if( strlen( ts->token ) > 255 )
 	{
-		WOSMessage( "file %s broken.\nsecond token > 255\ncannot open file\n" );
+		WOSMessage( "file %s broken.\nsecond token > 255\ncannot open file\n", wirename );
 		EndTokenStream( ts );
 		return;
 	}
@@ -5144,8 +5261,9 @@ void Wired::loadWire( const char *arg_wirename )
 	if( strlen( wirename ) < 128 )
 	{
 		sprintf( caption, "WirED - %s", wirename );	
-		setCaption( caption );
+		setWindowTitle( caption );
 	}
+	redrawViews();
 //	memcpy( &g_project, &project, sizeof( w_project_t ));
 }
 			
@@ -5156,7 +5274,8 @@ void Wired::saveWire( const char *arg_wirename )
 	
 	char	tmp[256];
 
-	strcpy( tmp, ( const char * ) wiresavedir->path());
+	QByteArray save_ba = wiresavedir->path().toLocal8Bit();
+	strcpy( tmp, save_ba.constData() );
 	printf("wiresavedir: %s\n", tmp );
 	int r = chdir( tmp );
 
@@ -5165,7 +5284,7 @@ void Wired::saveWire( const char *arg_wirename )
 //	printf("cwd: %s\n", cwd);
 
 	if ( r != 0 ) {
-		WOSMessage( "chdir '%s' failed\n", wiresavedir );
+		WOSMessage( "chdir '%s' failed\n", tmp );
 		return;
 	}
 
@@ -5224,47 +5343,26 @@ void Wired::saveWire( const char *arg_wirename )
 
 void Wired::guiFileNewSlot()
 {
-	const char	*filetypes[3] = {
-		"Wired project files (*.wire)",
-		"All files (*)",
-		NULL
-	};
-
-	QString		qstr_wirename;
-	//QString		wirename_tmp( 256 );
-	QFileDialog*	dialog;
-
-
-	dialog = new QFileDialog( NULL, NULL, TRUE );
-
-	dialog->setFilters( filetypes );
-	dialog->setDir( *wiresavedir );
-	dialog->rereadDir();
-
-	dialog->exec();
-
-	qstr_wirename = dialog->selectedFile();
-	wiresavedir = new QDir( *dialog->dir() );
+	QString qstr_wirename = QFileDialog::getSaveFileName(
+		this,
+		"New Wired Project",
+		wiresavedir->path(),
+		"Wired project files (*.wire);;All files (*)" );
 
 	if( !qstr_wirename.isEmpty() )
 	{
-		newWireProject( ( const char* )qstr_wirename );
-		setCaption( ( const char* )qstr_wirename );
-		strcpy( wirename, ( const char* )qstr_wirename );
+		QFileInfo fi( qstr_wirename );
+		wiresavedir->setPath( fi.absolutePath() );
+		QByteArray ba = qstr_wirename.toLocal8Bit();
+		newWireProject( ba.constData() );
+		setWindowTitle( qstr_wirename );
+		strcpy( wirename, ba.constData() );
 	}
 }	
 
 void Wired::guiFileSlot()
 {
-	QRect	r;
-	
-	r = geometry();
-//	printf("Wired::guiFileSlot.\n");
-	qpm_filepopup->move( r.x()+qpb_file->x()+qpb_file->width(), r.y()+qpb_file->y() );
-	qpm_filepopup->show();
-
-//	guiFileQuitSlot();
-
+	qpm_filepopup->popup( mapToGlobal( QPoint( qpb_file->x() + qpb_file->width(), qpb_file->y() ) ) );
 }
 
 
@@ -5282,32 +5380,19 @@ void Wired::guiFileQuitSlot()
 
 void Wired::guiFileOpenSlot()
 {
-	const char	*filetypes[3] = {
-		"Wired project files (*.wire)",
-		"All files (*)",
-		NULL
-	};
-
-	QString		qstr_wirename;
-	//QString		wirename_tmp( 256 );
-	QFileDialog	*dialog;
-
-	dialog = new QFileDialog( NULL, NULL, TRUE );
-
-	dialog->setFilters( filetypes );
-	dialog->setDir( *wireloaddir );
-	dialog->rereadDir();
-
-	dialog->exec();
-
-	qstr_wirename = dialog->selectedFile();
-	wireloaddir = new QDir( *dialog->dir() );
+	QString qstr_wirename = QFileDialog::getOpenFileName(
+		this,
+		"Open Wired Project",
+		wireloaddir->path(),
+		"Wired project files (*.wire);;All files (*)" );
 
 	if( !qstr_wirename.isEmpty() )
 	{
-		loadWire( ( const char* )qstr_wirename );
+		QFileInfo fi( qstr_wirename );
+		wireloaddir->setPath( fi.absolutePath() );
+		QByteArray ba = qstr_wirename.toLocal8Bit();
+		loadWire( ba.constData() );
 	}
-//	delete dialog;
 }
 
 void Wired::guiFileSaveSlot()
@@ -5319,39 +5404,27 @@ void Wired::guiFileSaveSlot()
 		return;
 	}
 	
-	wiresavedir = new QDir( *wireloaddir );
+	wiresavedir->setPath( wireloaddir->path() );
 
 	saveWire( wirename );
 }
 
 void Wired::guiFileSaveAsSlot()
 {
-	const char	*filetypes[3] = {
-		"Wired project files (*.wire)",
-		"All files (*)",
-		NULL
-	};
-	QString		qstr_wirename;
-	//QString		wirename_tmp( 256 );
-	QFileDialog*	dialog;
-
-
-	dialog = new QFileDialog( NULL, NULL, TRUE );
-	dialog->setMode(QFileDialog::AnyFile);
-	dialog->setFilters( filetypes );
-	dialog->setDir( *wiresavedir );
-	dialog->rereadDir();
-
-	dialog->exec();
-
-	qstr_wirename = dialog->selectedFile();
-	wiresavedir = new QDir( *dialog->dir() );
+	QString qstr_wirename = QFileDialog::getSaveFileName(
+		this,
+		"Save Wired Project As",
+		wiresavedir->path(),
+		"Wired project files (*.wire);;All files (*)" );
 
 	if( !qstr_wirename.isEmpty() )
 	{
-		saveWire( ( const char* )qstr_wirename );
-		setCaption( ( const char* )qstr_wirename );
-		strcpy( wirename, ( const char* )qstr_wirename );
+		QFileInfo fi( qstr_wirename );
+		wiresavedir->setPath( fi.absolutePath() );
+		QByteArray ba = qstr_wirename.toLocal8Bit();
+		saveWire( ba.constData() );
+		setWindowTitle( qstr_wirename );
+		strcpy( wirename, ba.constData() );
 	}
 }	
 
@@ -5414,22 +5487,24 @@ void Wired::WOSError( const char *format, ... )
         vsprintf( text, format, args );
         va_end( args );	
 
-	switch( QMessageBox::critical( this, "Wired critial error:", text, 
-					"Quit", "Save as ..." ))
-	{
-	case 0:
-		WOSQuit();
-		break;
+	QMessageBox box( QMessageBox::Critical, "Wired critical error:", text, QMessageBox::NoButton, this );
+	QPushButton *quitBtn = box.addButton( "Quit", QMessageBox::RejectRole );
+	QPushButton *saveBtn = box.addButton( "Save as ...", QMessageBox::AcceptRole );
+	box.exec();
 
-	case 1:
+	if ( box.clickedButton() == saveBtn )
 		guiFileSaveAsSlot();
-		break;
-	}
+	else if ( box.clickedButton() == quitBtn )
+		WOSQuit();
+	else
+		WOSQuit();
 }
 
 void Wired::WOSQuit()
 {
 	printf( "quitting...\n" );
+	if ( brushsetting_wdg_i )
+		brushsetting_wdg_i->close();
 	delete wwm_i;
 
 	saveConfig();

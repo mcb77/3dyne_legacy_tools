@@ -45,9 +45,11 @@ MoveTool	*movetool_i;
   ===============================================                               
 */                                                                              
  
-MoveTool::MoveTool( QObject* parent, char* name )
-	: QObject( parent, name )
+MoveTool::MoveTool( QObject* parent, const char* name )
+	: QObject( parent )
 {
+	if ( name )
+		setObjectName( name );
 
 	movetool_i = this;
 

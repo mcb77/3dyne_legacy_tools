@@ -358,13 +358,16 @@ polygon_t* ClipPolygonByPlane( polygon_t *polygon, plane_t *plane )
 		p1 = polygon->p[(i+1)%polygon->pointnum];
 
 		d = dist[i] / ( dist[i] - dist[i+1] );
-		for ( j = 0; j < 5; j++ ) {
+		for ( j = 0; j < 3; j++ ) {
 			if ( plane->norm[j] == 1.0 )
 				pclip[j] = plane->dist;
 			else if ( plane->norm[j] == -1.0 )
 				pclip[j] = -plane->dist;
 			else
 				pclip[j] = p0[j] + d*(p1[j] - p0[j]);
+		}
+		for ( j = 3; j < 5; j++ ) {
+			pclip[j] = p0[j] + d*(p1[j] - p0[j]);
 		}
 		Vec5dCopy( pnew->p[pnew->pointnum++], pclip );
 	}

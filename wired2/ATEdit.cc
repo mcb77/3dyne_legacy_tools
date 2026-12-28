@@ -35,11 +35,13 @@
 
 #include "ATEdit.hh"
 
-#include "qpushbutton.h"
+#include <QPushButton>
 
 ATEdit::ATEdit( QWidget *parent, const char *name )
-	: QScrollView( parent, name, WPaintClever )
+	: QScrollArea( parent )
 {
+	if ( name )
+		setObjectName( name );
 
 #if 0
 	QPushButton	*b;

@@ -43,19 +43,42 @@ static char		cdb_name[256];
 void CDB_StartUp( int flag )
 {
 	char*	cdb_path;
+	char*	env_cdb;
 	tokenstream_t	*ts;
 
+	ts = NULL;
+	env_cdb = getenv( "GSCONF_CDB" );
+	if ( env_cdb && env_cdb[0] )
+	{
+		snprintf( cdb_name, sizeof( cdb_name ), "%s", env_cdb );
+		ts = BeginTokenStream( cdb_name );
+	}
 
-	cdb_path = getenv( "HOME" );
-	
-	sprintf( cdb_name, "%s/%s", cdb_path, CDB_FILE );
+	if ( !ts )
+	{
+		cdb_path = getenv( "HOME" );
+		if ( cdb_path && cdb_path[0] )
+		{
+			snprintf( cdb_name, sizeof( cdb_name ), "%s/%s", cdb_path, CDB_FILE );
+			ts = BeginTokenStream( cdb_name );
+		}
+	}
+
+	if ( !ts )
+	{
+		snprintf( cdb_name, sizeof( cdb_name ), "./%s", CDB_FILE );
+		ts = BeginTokenStream( cdb_name );
+	}
 
 	if( flag )
 	{
 		printf( "\tcdb: %s\n", cdb_name );
 	}
 
-	ts = BeginTokenStream( cdb_name );
+	if ( !ts )
+	{
+		Error( "CDB_StartUp: cannot open %s (copy .gsconf.cdb to $HOME or set GSCONF_CDB)\n", CDB_FILE );
+	}
 	
 	spawn = ReadArche( ts );
 

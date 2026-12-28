@@ -104,6 +104,9 @@ void TexIdent_FlipH( texident_t *ti )
 	unsigned char	*in;
 	unsigned char	*out;
 
+	if ( !ti->image || ti->width <= 0 || ti->height <= 0 )
+		return;
+
 	in = (unsigned char *) ti->image;
 
 	out = (unsigned char *) NEWBYTES( ti->width*ti->height*4 );
@@ -193,9 +196,7 @@ void TexIdentInitImageFromMultilayer( texident_t *ti )
 	hobj_t		*best_l;
 	int		best_o;
 
-	pa.begin( &pm );
-	pa.eraseRect( 0, 0, ti->width, ti->height );
-	pa.end();
+	pm.fill( Qt::black );
 
 
 	best_l = NULL;
@@ -231,10 +232,8 @@ void TexIdentInitImageFromMultilayer( texident_t *ti )
 					ti->width = ti2->width;
 					ti->height = ti2->height;
 
-					pm.resize( ti2->width, ti2->height );
-					
 					img2 = TexIdent_BuildQImage( ti2 );
-					pm.convertFromImage( *img2 );
+					pm = QPixmap::fromImage( *img2 );
 					delete img2;
 				}
 				else
@@ -254,15 +253,14 @@ void TexIdentInitImageFromMultilayer( texident_t *ti )
 	}
 	
 	pa.begin( &pm );
-//	pa.eraseRect( 0, 0, ti->width, ti->height );
-	pa.setRasterOp( Qt::NotXorROP );
-	pa.drawRect( 2, 2, ti->width-2, ti->height-2 );
+	pa.setPen( Qt::white );
+	pa.setCompositionMode( QPainter::RasterOp_NotSourceXorDestination );
+	pa.drawRect( 2, 2, ti->width-4, ti->height-4 );
 	sprintf( tt, "multilayer" );
-	pa.drawText( 4, 4, ti->width-4, ti->height-4, Qt::AlignLeft|Qt::AlignTop, tt );
+	pa.drawText( 4, 4, ti->width-8, ti->height-8, Qt::AlignLeft|Qt::AlignTop, tt );
 	pa.end();
 	
-	img = pm.convertToImage(); 
-	img.setAlphaBuffer( true );
+	img = pm.toImage().convertToFormat( QImage::Format_RGBA8888 );
 	
 	ti->image = (unsigned char *) malloc( ti->width*ti->height*4 );
 	
@@ -459,16 +457,14 @@ QImage	* TexIdent_BuildQImage( texident_t *ti )
 	unsigned char	*src;
 	unsigned char	*dst;
 
-	img = new QImage( ti->width, ti->height, 32 );
-	img->setAlphaBuffer( true );
-	img->fill( 0x80808080 );
+	img = new QImage( ti->width, ti->height, QImage::Format_RGB32 );
+	img->fill( qRgb( 0x80, 0x80, 0x80 ) );
 
 	src = (unsigned char *) ti->image;
 	dst = (unsigned char *) img->bits();
 
 	if ( src && dst )
 	{
-//		memcpy( dst, src, ti->width*ti->height*4 );
 		for ( int i = 0; i < ti->width*ti->height*4; i += 4 ) {
 			unsigned char r = src[i+0];
 			unsigned char g = src[i+1];
@@ -477,6 +473,7 @@ QImage	* TexIdent_BuildQImage( texident_t *ti )
 			dst[i+0] = b;
 			dst[i+1] = g;
 			dst[i+2] = r;
+			dst[i+3] = 0xff;
 		}
 	}
 	else
