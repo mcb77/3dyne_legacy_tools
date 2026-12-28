@@ -104,9 +104,9 @@ def build_demo_arena() -> WireProject:
     # Pedestal in the north shrine room
     proj.add_cylinder(0, 672, radius=48, y_min=0, y_max=32, sides=8, tex=STAIR)
 
-    # Archetypes: spawns, lights, sector
-    proj.add_player_start((0, 128, -320), direction=(0, -0.15, 1))
-    proj.add_player_start((0, 32, 752), direction=(0, 0, -1))
+    # Archetypes: spawns (player eye origin sits 64 units above feet; use floor_y + 72)
+    proj.add_player_start((0, 168, -320), direction=(0, -0.15, 1))
+    proj.add_player_start((-288, 72, 160), direction=(1, 0, 0.2))
     proj.add_sector((0, 128, 0), name="sector_main", ambient=(0.18, 0.16, 0.15))
 
     proj.add_light((0, 240, 0), value=320, color=(1.0, 0.92, 0.8))
@@ -134,6 +134,29 @@ def build_demo_arena() -> WireProject:
     proj.add_item((-192, 30, 672), style="key_red")
     proj.add_item((192, 30, 672), style="key_blue")
     proj.add_item((0, 130, -256), style="key_yellow")
+
+    # Solid Sliding Doors sealing the north corridor -> Quad Damage shrine!
+    # 1) Corridor entrance: centered in the 32-thick wall pocket (Z in [384, 416])
+    proj.add_door(
+        origin=(0, 80, 400),
+        size=(192, 160, 20),
+        move_dir=(0, 1, 0),
+        speed=180.0,
+        wait=3.5,
+        trigger="auto",
+        key="none",
+        style="metal",
+    )
+    # 2) Shrine entrance: centered in the 32-thick shrine wall pocket (Z in [480, 512])
+    proj.add_door(
+        origin=(0, 80, 496),
+        size=(192, 160, 20),
+        move_dir=(1, 0, 0),
+        speed=160.0,
+        wait=4.5,
+        trigger="auto",
+        key="yellow",
+    )
 
     return proj
 

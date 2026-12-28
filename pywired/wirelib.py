@@ -721,6 +721,12 @@ class WireProject:
         return a
 
     def add_player_start(self, origin: Vec3, direction: Vec3 = (0.0, 0.0, 1.0)) -> Archetype:
+        """Add a canonical pos_player spawn.
+
+        Note: The engine's player bounding box spans rel_min.y = -64 to rel_max.y = +16,
+        so `origin.y` is eye height and must be at least `floor_y + 68` (e.g. `floor_y + 72`)
+        to avoid spawning embedded in the floor.
+        """
         d = _v_norm(direction)
         return self.add_archetype(
             "pos_player",
@@ -746,6 +752,72 @@ class WireProject:
         if respawn is not None:
             pairs.append(("FLOAT", "respawn", f"{respawn:.2f}"))
         return self.add_archetype("item", origin, pairs)
+
+    def add_switch(
+        self,
+        origin: Vec3,
+        dist: float = 48.0,
+        style: str = "use",
+        state: int = 0,
+        arche_id: Optional[int] = None,
+    ) -> Archetype:
+        """Add an interactive switch archetype (usable as a door or light trigger).
+
+        Returns the created Archetype (pass its `.name` as `switch_ref` to `add_door`).
+        """
+        a = self.add_archetype(
+            "switch",
+            origin,
+            [
+                ("FLOAT", "dist", f"{dist:.2f}"),
+                ("STRING", "style", style),
+                ("INT", "state", str(int(state))),
+            ],
+            arche_id=arche_id,
+        )
+        if a.id is None:
+            a.id = self.alloc_id()
+            a.name = f"#{a.id}"
+        return a
+
+    def add_door(
+        self,
+        origin: Vec3,
+        size: Vec3 = (128.0, 128.0, 24.0),
+        move_dir: Vec3 = (0.0, 1.0, 0.0),
+        move_dist: Optional[float] = None,
+        speed: float = 180.0,
+        wait: float = 3.5,
+        trigger: str = "auto",
+        key: str = "none",
+        style: Optional[str] = None,
+        switch_ref: Optional[str] = None,
+    ) -> Archetype:
+        """Add a solid sliding door archetype.
+
+        - `origin`: closed center of the door slab.
+        - `size`: full extents `(width, height, thickness)`.
+        - `move_dir`: slide direction (default `(0, 1, 0)` slides up; `(1, 0, 0)` slides sideways).
+        - `trigger`: `'auto'` (proximity/use), `'use'` (use key), or `'switch'` (linked `switch_ref`).
+        - `key`: `'none'`, `'red'`, `'blue'`, or `'yellow'`.
+        - `style`: `'metal'`, `'red'`, `'blue'`, `'yellow'` (defaults to key color or `'metal'`).
+        """
+        d = _v_norm(move_dir)
+        pairs: List[Tuple[str, str, str]] = [
+            ("VEC3D", "size", f"{size[0]:.3f} {size[1]:.3f} {size[2]:.3f}"),
+            ("VEC3D", "move_dir", f"{d[0]:.3f} {d[1]:.3f} {d[2]:.3f}"),
+            ("FLOAT", "speed", f"{speed:.2f}"),
+            ("FLOAT", "wait", f"{wait:.2f}"),
+            ("STRING", "trigger", trigger),
+            ("STRING", "key", key),
+        ]
+        if move_dist is not None:
+            pairs.append(("FLOAT", "move_dist", f"{move_dist:.2f}"))
+        if style is not None:
+            pairs.append(("STRING", "style", style))
+        if switch_ref is not None:
+            pairs.append(("CLSREF", "switch", switch_ref))
+        return self.add_archetype("door", origin, pairs)
 
     def add_light(
         self,
