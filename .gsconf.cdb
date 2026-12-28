@@ -1,21 +1,21 @@
-{	{ "STRING" "wire/save_dir" "/home/mcb/levels/" }
-	{ "STRING" "process3/texture_path" "/mnt/gs/master/textures/" }
-	{ "STRING" "wired/texture_path" "/home/mcb/devel/devel_3dyne_retro/arch00/textures/" }
-	{ "STRING" "wired/default_pal" "/home/mcb/devel/devel_3dyne_retro/gs_retro/quake21.pal" }
-	{ "STRING" "wired/wire/load_dir" "/home/mcb/devel/devel_3dyne_retro/tmp" }
-	{ "STRING" "wired/wire/save_dir" "/home/mcb/devel/devel_3dyne_retro/tmp/mcb1.d" }
+{	{ "STRING" "wire/save_dir" "/home/mcb/devel/devel_3dyne_retro/levels_retro" }
+	{ "STRING" "process3/texture_path" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_artwork/textures/" }
+	{ "STRING" "wired/texture_path" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_artwork/textures/" }
+	{ "STRING" "wired/default_pal" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_tools/quake21.pal" }
+	{ "STRING" "wired/wire/load_dir" "/home/mcb/devel/devel_3dyne_retro/levels_retro" }
+	{ "STRING" "wired/wire/save_dir" "/home/mcb/devel/devel_3dyne_retro/levels_retro" }
 	{ "STRING" "wired/main/panratio" "0.587261" }
-	{ "STRING" "light/material" "/home/mcb/devel/devel_3dyne_retro/arch00/textures/material.hobj" }
-	{ "STRING" "light/texture" "/home/mcb/devel/devel_3dyne_retro/arch00/textures/texture_material.hobj" }
-	{ "STRING" "project/base" "/home/mcb/devel/devel_3dyne_retro/arch00" }
-	{ "STRING" "tdb/tdb_name" "/mnt/gs/agony1/arch00/textures/textures.tdb" }
-	{ "STRING" "tdb/art_path" "/home/mcb/art/" }
+	{ "STRING" "light/material" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_artwork/textures/material.hobj" }
+	{ "STRING" "light/texture" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_artwork/textures/texture_material.hobj" }
+	{ "STRING" "project/base" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_artwork" }
+	{ "STRING" "tdb/tdb_name" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_artwork/textures/textures.tdb" }
+	{ "STRING" "tdb/art_path" "/home/mcb/devel/devel_3dyne_legacy/art/" }
 	{ "STRING" "tdb/creator" "mcb" }
-	{ "STRING" "tdb/texture_path" "/mnt/gs/agony1/arch00/textures/" }
-	{ "STRING" "misc/default_pal" "/home/mcb/devel/devel_3dyne_retro/gs_retro/quake21.pal" }
-	{ "INT" "wired/main/xpos" "1680" }
+	{ "STRING" "tdb/texture_path" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_artwork/textures/" }
+	{ "STRING" "misc/default_pal" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_tools/quake21.pal" }
+	{ "INT" "wired/main/xpos" "0" }
 	{ "INT" "wired/main/ypos" "0" }
-	{ "INT" "wired/main/width" "1680" }
-	{ "INT" "wired/main/height" "1031" }
+	{ "INT" "wired/main/width" "1280" }
+	{ "INT" "wired/main/height" "800" }
 	{ "INT" "wired/conf" "1" }
 }

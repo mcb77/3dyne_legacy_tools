@@ -107,6 +107,7 @@ public:
 
 	void	back2Screen( void );
 	void	screen2Back( void );
+	const QPixmap *getScreenPixmap( void ) const { return qpm_screen; }
 
 	// draw
 	void	startDraw( void );

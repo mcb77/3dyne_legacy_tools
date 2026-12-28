@@ -1,0 +1,1201 @@
+"""Core .wire level project reader, writer, procedural builder, and validator."""
+
+from __future__ import annotations
+
+import math
+import os
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+from .hobj import HObj, HPair, load_hobj, save_hobj, tokenize_hobj
+from .textures import TextureCatalog
+
+# Brush contents (Customize.hh)
+BRUSH_SOLID = 16
+BRUSH_LIQUID = 8
+BRUSH_DECO = 6
+BRUSH_LOCAL = 4
+BRUSH_SUBSTRUCT = 5
+
+# Surface contents (Customize.hh)
+SURF_OPEN = 1
+SURF_CLOSE = 2
+SURF_TEXTURE = 4
+SURF_WINDOW = 8
+SURF_SF_CLOSE = 16
+SURF_SUBSTRUCT = 32
+SURF_DEFAULT = SURF_CLOSE | SURF_TEXTURE
+
+ON_EPSILON = 0.01
+BASE_POLY_EXTENT = 32768.0
+
+Vec2 = Tuple[float, float]
+Vec3 = Tuple[float, float, float]
+
+
+def _default_workspace_root() -> Path:
+    # pywired lives in <workspace>/3dyne_legacy_tools/pywired
+    return Path(__file__).resolve().parents[2]
+
+
+def default_artwork_dir() -> Path:
+    return _default_workspace_root() / "3dyne_legacy_artwork"
+
+
+def default_cdb_path() -> Path:
+    return _default_workspace_root() / "3dyne_legacy_tools" / ".gsconf.cdb"
+
+
+def default_wired_bin() -> Path:
+    return _default_workspace_root() / "build" / "tools" / "bin" / "wired"
+
+
+def _fmt_num(val: float) -> str:
+    if abs(val - round(val)) < 1e-6:
+        return str(int(round(val)))
+    return f"{val:.6f}"
+
+
+def _v_dot(a: Vec3, b: Vec3) -> float:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _v_sub(a: Vec3, b: Vec3) -> Vec3:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _v_add(a: Vec3, b: Vec3) -> Vec3:
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
+
+
+def _v_scale(s: float, v: Vec3) -> Vec3:
+    return (s * v[0], s * v[1], s * v[2])
+
+
+def _v_cross(a: Vec3, b: Vec3) -> Vec3:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _v_len(v: Vec3) -> float:
+    return math.sqrt(_v_dot(v, v))
+
+
+def _v_norm(v: Vec3) -> Vec3:
+    l = _v_len(v)
+    if l < 1e-12:
+        raise ValueError(f"Zero-length vector: {v}")
+    return (v[0] / l, v[1] / l, v[2] / l)
+
+
+def _base_polygon_for_plane(norm: Vec3, dist: float) -> List[Vec3]:
+    ax, ay, az = abs(norm[0]), abs(norm[1]), abs(norm[2])
+    if ax >= ay and ax >= az:
+        vup: Vec3 = (0.0, 0.0, 1.0)
+    elif ay >= ax and ay >= az:
+        vup = (0.0, 0.0, 1.0)
+    else:
+        vup = (1.0, 0.0, 0.0)
+    d = _v_dot(vup, norm)
+    vup = _v_norm(_v_sub(vup, _v_scale(d, norm)))
+    org = _v_scale(dist, norm)
+    vright = _v_cross(norm, vup)
+    vup = _v_scale(BASE_POLY_EXTENT, vup)
+    vright = _v_scale(BASE_POLY_EXTENT, vright)
+    return [
+        _v_sub(_v_sub(org, vright), vup),
+        _v_add(_v_sub(org, vright), vup),
+        _v_add(_v_add(org, vright), vup),
+        _v_sub(_v_add(org, vright), vup),
+    ]
+
+
+def _clip_polygon_by_plane(poly: List[Vec3], norm: Vec3, dist: float) -> Optional[List[Vec3]]:
+    dists = [_v_dot(p, norm) - dist for p in poly]
+    sides = [1 if d > ON_EPSILON else (-1 if d < -ON_EPSILON else 0) for d in dists]
+    has_back = any(s == -1 for s in sides)
+    has_front = any(s == 1 for s in sides)
+    if not has_back:
+        return None
+    if not has_front:
+        return poly
+
+    n = len(poly)
+    out: List[Vec3] = []
+    for i in range(n):
+        p0 = poly[i]
+        s0 = sides[i]
+        if s0 == 0:
+            out.append(p0)
+            continue
+        if s0 == -1:
+            out.append(p0)
+        nxt = (i + 1) % n
+        s1 = sides[nxt]
+        if s1 == 0 or s1 == s0:
+            continue
+        p1 = poly[nxt]
+        t = dists[i] / (dists[i] - dists[nxt])
+        pt = []
+        for j in range(3):
+            if norm[j] == 1.0:
+                pt.append(dist)
+            elif norm[j] == -1.0:
+                pt.append(-dist)
+            else:
+                pt.append(p0[j] + t * (p1[j] - p0[j]))
+        out.append((pt[0], pt[1], pt[2]))
+    return out if len(out) >= 3 else None
+
+
+@dataclass
+class TexDef:
+    ident: str = "default"
+    rotate: float = 0.0
+    scale: Vec2 = (1.0, 1.0)
+    shift: Vec2 = (0.0, 0.0)
+
+
+@dataclass
+class Face:
+    norm: Vec3
+    dist: float
+    texdef: TexDef = field(default_factory=TexDef)
+    contents: int = SURF_DEFAULT
+    id: Optional[int] = None
+
+
+@dataclass
+class Brush:
+    faces: List[Face]
+    contents: int = BRUSH_SOLID
+    id: Optional[int] = None
+
+    def compute_polygons(self) -> List[Optional[List[Vec3]]]:
+        polys: List[Optional[List[Vec3]]] = [
+            _base_polygon_for_plane(f.norm, f.dist) for f in self.faces
+        ]
+        for i, f in enumerate(self.faces):
+            poly = polys[i]
+            for j, cf in enumerate(self.faces):
+                if i == j or poly is None:
+                    continue
+                poly = _clip_polygon_by_plane(poly, cf.norm, cf.dist)
+            polys[i] = poly
+        return polys
+
+    def compute_bounds(self) -> Optional[Tuple[Vec3, Vec3]]:
+        mn = [1e18, 1e18, 1e18]
+        mx = [-1e18, -1e18, -1e18]
+        any_pt = False
+        for poly in self.compute_polygons():
+            if not poly:
+                continue
+            for p in poly:
+                any_pt = True
+                for k in range(3):
+                    if p[k] < mn[k]:
+                        mn[k] = p[k]
+                    if p[k] > mx[k]:
+                        mx[k] = p[k]
+        if not any_pt:
+            return None
+        return ((mn[0], mn[1], mn[2]), (mx[0], mx[1], mx[2]))
+
+    def contains_point(self, pt: Vec3, eps: float = ON_EPSILON) -> bool:
+        return all(_v_dot(pt, f.norm) - f.dist < -eps for f in self.faces)
+
+
+@dataclass
+class Archetype:
+    type: str
+    pairs: List[HPair] = field(default_factory=list)
+    id: Optional[int] = None
+    name: Optional[str] = None
+
+    def get_value(self, key: str, default: Optional[str] = None) -> Optional[str]:
+        for p in self.pairs:
+            if p.key == key:
+                return p.value
+        return default
+
+    def set_pair(self, ptype: str, key: str, value: str) -> None:
+        for p in self.pairs:
+            if p.key == key:
+                p.type = ptype
+                p.value = value
+                return
+        self.pairs.append(HPair(ptype, key, value))
+
+    def origin(self) -> Optional[Vec3]:
+        raw = self.get_value("origin")
+        if not raw:
+            return None
+        parts = raw.split()
+        if len(parts) != 3:
+            return None
+        return (float(parts[0]), float(parts[1]), float(parts[2]))
+
+
+@dataclass
+class CSurface:
+    upointnum: int
+    vpointnum: int
+    ctrl_points: Dict[Tuple[int, int], Vec3]
+    ident: str = "default"
+    shift: Vec2 = (0.0, 0.0)
+    scale: Vec2 = (1.0, 1.0)
+    vecs: Tuple[Vec2, Vec2, Vec2] = ((64.0, 0.0), (64.0, 64.0), (0.0, 64.0))
+    id: Optional[int] = None
+    name: Optional[str] = None
+
+    def to_hobj(self, obj_name: str) -> HObj:
+        node = HObj("csurface", obj_name)
+        for (u, v), pt in sorted(self.ctrl_points.items()):
+            node.pairs.append(HPair("vec3d", f"u{u}_v{v}", f"{pt[0]:.6f} {pt[1]:.6f} {pt[2]:.6f}"))
+        node.pairs.append(HPair("vec2d", "scale", f"{self.scale[0]:.6f} {self.scale[1]:.6f}"))
+        node.pairs.append(HPair("vec2d", "vec2", f"{self.vecs[2][0]:.6f} {self.vecs[2][1]:.6f}"))
+        node.pairs.append(HPair("vec2d", "vec1", f"{self.vecs[1][0]:.6f} {self.vecs[1][1]:.6f}"))
+        node.pairs.append(HPair("vec2d", "vec0", f"{self.vecs[0][0]:.6f} {self.vecs[0][1]:.6f}"))
+        node.pairs.append(HPair("vec2d", "shift", f"{self.shift[0]:.6f} {self.shift[1]:.6f}"))
+        node.pairs.append(HPair("string", "ident", self.ident))
+        node.pairs.append(HPair("int", "vpointnum", str(self.vpointnum)))
+        node.pairs.append(HPair("int", "upointnum", str(self.upointnum)))
+        return node
+
+    @classmethod
+    def from_hobj(cls, node: HObj) -> "CSurface":
+        up = int(node.get_value("upointnum", "3") or 3)
+        vp = int(node.get_value("vpointnum", "3") or 3)
+        pts: Dict[Tuple[int, int], Vec3] = {}
+        for p in node.pairs:
+            if p.key.startswith("u") and "_v" in p.key:
+                us, vs = p.key[1:].split("_v", 1)
+                coords = [float(x) for x in p.value.split()]
+                if len(coords) == 3:
+                    pts[(int(us), int(vs))] = (coords[0], coords[1], coords[2])
+
+        def _v2(key: str, default: Vec2) -> Vec2:
+            raw = node.get_value(key)
+            if not raw:
+                return default
+            c = [float(x) for x in raw.split()]
+            return (c[0], c[1]) if len(c) == 2 else default
+
+        obj_id = int(node.name[1:]) if node.name.startswith("#") and node.name[1:].isdigit() else None
+        return cls(
+            upointnum=up,
+            vpointnum=vp,
+            ctrl_points=pts,
+            ident=node.get_value("ident", "default") or "default",
+            shift=_v2("shift", (0.0, 0.0)),
+            scale=_v2("scale", (1.0, 1.0)),
+            vecs=(_v2("vec0", (64.0, 0.0)), _v2("vec1", (64.0, 64.0)), _v2("vec2", (0.0, 64.0))),
+            id=obj_id,
+            name=node.name,
+        )
+
+
+@dataclass
+class CPoly:
+    raw: HObj
+
+
+@dataclass
+class Opening:
+    """Rectangular opening punched through one face of a room."""
+
+    wall: str  # "-x", "+x", "-z", "+z", "-y", "+y"
+    u0: float  # along first tangent axis (X for +/-z,+/-y; Z for +/-x)
+    v0: float  # along second tangent axis (Y for walls; Z for floor/ceil)
+    u1: float
+    v1: float
+
+
+@dataclass
+class ValidationReport:
+    errors: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return len(self.errors) == 0
+
+
+def _split_rect_around_holes(
+    u_min: float,
+    v_min: float,
+    u_max: float,
+    v_max: float,
+    holes: List[Tuple[float, float, float, float]],
+) -> List[Tuple[float, float, float, float]]:
+    """Subtract axis-aligned 2D holes from a rectangle, returning non-overlapping rectangles."""
+    rects = [(u_min, v_min, u_max, v_max)]
+    for hu0, hv0, hu1, hv1 in holes:
+        hu0, hu1 = min(hu0, hu1), max(hu0, hu1)
+        hv0, hv1 = min(hv0, hv1), max(hv0, hv1)
+        next_rects: List[Tuple[float, float, float, float]] = []
+        for ru0, rv0, ru1, rv1 in rects:
+            iu0 = max(ru0, hu0)
+            iv0 = max(rv0, hv0)
+            iu1 = min(ru1, hu1)
+            iv1 = min(rv1, hv1)
+            if iu0 >= iu1 or iv0 >= iv1:
+                next_rects.append((ru0, rv0, ru1, rv1))
+                continue
+            # Left strip
+            if ru0 < iu0:
+                next_rects.append((ru0, rv0, iu0, rv1))
+            # Right strip
+            if iu1 < ru1:
+                next_rects.append((iu1, rv0, ru1, rv1))
+            # Bottom strip (between iu0 and iu1)
+            if rv0 < iv0:
+                next_rects.append((iu0, rv0, iu1, iv0))
+            # Top strip (between iu0 and iu1)
+            if iv1 < rv1:
+                next_rects.append((iu0, iv1, iu1, rv1))
+        rects = next_rects
+    return rects
+
+
+class WireProject:
+    """In-memory representation of a wired2 level project (.wire + .d/)."""
+
+    def __init__(self, next_free_id: int = 1):
+        self.next_free_id: int = next_free_id
+        self.brushes: List[Brush] = []
+        self.archetypes: List[Archetype] = []
+        self.csurfaces: List[CSurface] = []
+        self.cpolys: List[CPoly] = []
+        self.wire_path: Optional[Path] = None
+        self.prodir: Optional[str] = None
+        self.outdir: Optional[str] = None
+
+    def alloc_id(self) -> int:
+        val = self.next_free_id
+        self.next_free_id += 1
+        return val
+
+    def register_id(self, val: Optional[int]) -> None:
+        if val is not None and val >= self.next_free_id:
+            self.next_free_id = val + 1
+
+    def ensure_ids(self) -> None:
+        for b in self.brushes:
+            self.register_id(b.id)
+            for f in b.faces:
+                self.register_id(f.id)
+        for a in self.archetypes:
+            self.register_id(a.id)
+            if a.name and a.name.startswith("#") and a.name[1:].isdigit():
+                self.register_id(int(a.name[1:]))
+        for cs in self.csurfaces:
+            self.register_id(cs.id)
+
+        for b in self.brushes:
+            if b.id is None:
+                b.id = self.alloc_id()
+            for f in b.faces:
+                if f.id is None:
+                    f.id = self.alloc_id()
+        for a in self.archetypes:
+            if a.id is None:
+                if a.name and a.name.startswith("#") and a.name[1:].isdigit():
+                    a.id = int(a.name[1:])
+                else:
+                    a.id = self.alloc_id()
+            if not a.name:
+                a.name = f"#{a.id}"
+            a.set_pair("STRING", "type", a.type)
+            if a.get_value("name") is None:
+                a.set_pair("STRING", "name", a.name)
+        for cs in self.csurfaces:
+            if cs.id is None:
+                cs.id = self.alloc_id()
+            if not cs.name:
+                cs.name = f"#{cs.id}"
+
+    # ------------------------------------------------------------------
+    # Architectural / brush builders
+    # ------------------------------------------------------------------
+
+    def add_brush(
+        self,
+        faces: List[Face],
+        contents: int = BRUSH_SOLID,
+        brush_id: Optional[int] = None,
+    ) -> Brush:
+        b = Brush(faces=faces, contents=contents, id=brush_id)
+        self.brushes.append(b)
+        return b
+
+    def add_box(
+        self,
+        bmin: Vec3,
+        bmax: Vec3,
+        tex: str = "default",
+        contents: int = BRUSH_SOLID,
+        surf_contents: Optional[int] = None,
+        face_tex: Optional[Dict[str, str]] = None,
+        tex_scale: Vec2 = (1.0, 1.0),
+        tex_shift: Vec2 = (0.0, 0.0),
+        tex_rotate: float = 0.0,
+    ) -> Brush:
+        x0, y0, z0 = min(bmin[0], bmax[0]), min(bmin[1], bmax[1]), min(bmin[2], bmax[2])
+        x1, y1, z1 = max(bmin[0], bmax[0]), max(bmin[1], bmax[1]), max(bmin[2], bmax[2])
+        if x1 - x0 <= 0 or y1 - y0 <= 0 or z1 - z0 <= 0:
+            raise ValueError(f"Degenerate box: min={bmin}, max={bmax}")
+
+        if surf_contents is None:
+            if contents == BRUSH_LIQUID:
+                surf_contents = SURF_OPEN | SURF_TEXTURE | SURF_WINDOW
+            elif contents == BRUSH_LOCAL:
+                surf_contents = SURF_OPEN
+            elif contents == BRUSH_SUBSTRUCT:
+                surf_contents = SURF_CLOSE | SURF_TEXTURE | SURF_SUBSTRUCT
+            else:
+                surf_contents = SURF_DEFAULT
+
+        ft = face_tex or {}
+        plane_specs: List[Tuple[str, Vec3, float]] = [
+            ("+x", (1.0, 0.0, 0.0), x1),
+            ("-x", (-1.0, 0.0, 0.0), -x0),
+            ("+y", (0.0, 1.0, 0.0), y1),
+            ("-y", (0.0, -1.0, 0.0), -y0),
+            ("+z", (0.0, 0.0, 1.0), z1),
+            ("-z", (0.0, 0.0, -1.0), -z0),
+        ]
+        faces = [
+            Face(
+                norm=norm,
+                dist=dist,
+                texdef=TexDef(
+                    ident=ft.get(key, tex),
+                    rotate=tex_rotate,
+                    scale=tex_scale,
+                    shift=tex_shift,
+                ),
+                contents=surf_contents,
+            )
+            for key, norm, dist in plane_specs
+        ]
+        return self.add_brush(faces, contents=contents)
+
+    def add_prism(
+        self,
+        points_xz: Sequence[Vec2],
+        y_min: float,
+        y_max: float,
+        tex: str = "default",
+        top_tex: Optional[str] = None,
+        bottom_tex: Optional[str] = None,
+        contents: int = BRUSH_SOLID,
+        surf_contents: int = SURF_DEFAULT,
+    ) -> Brush:
+        """Extrude a convex 2D polygon in XZ vertically over [y_min, y_max]."""
+        if len(points_xz) < 3:
+            raise ValueError("Prism requires at least 3 XZ vertices")
+        y0, y1 = min(y_min, y_max), max(y_min, y_max)
+        cx = sum(p[0] for p in points_xz) / len(points_xz)
+        cz = sum(p[1] for p in points_xz) / len(points_xz)
+
+        faces: List[Face] = [
+            Face((0.0, 1.0, 0.0), y1, TexDef(top_tex or tex), surf_contents),
+            Face((0.0, -1.0, 0.0), -y0, TexDef(bottom_tex or tex), surf_contents),
+        ]
+        n = len(points_xz)
+        for i in range(n):
+            ax, az = points_xz[i]
+            bx, bz = points_xz[(i + 1) % n]
+            dx, dz = bx - ax, bz - az
+            l = math.hypot(dx, dz)
+            if l < 1e-6:
+                continue
+            nx, nz = dz / l, -dx / l
+            # Ensure normal points outward (away from centroid)
+            if (cx - ax) * nx + (cz - az) * nz > 0:
+                nx, nz = -nx, -nz
+            dist = ax * nx + az * nz
+            faces.append(Face((nx, 0.0, nz), dist, TexDef(tex), surf_contents))
+        return self.add_brush(faces, contents=contents)
+
+    def add_cylinder(
+        self,
+        cx: float,
+        cz: float,
+        radius: float,
+        y_min: float,
+        y_max: float,
+        sides: int = 8,
+        tex: str = "default",
+        top_tex: Optional[str] = None,
+        bottom_tex: Optional[str] = None,
+        contents: int = BRUSH_SOLID,
+        angle_offset_deg: float = 0.0,
+    ) -> Brush:
+        pts: List[Vec2] = []
+        off = math.radians(angle_offset_deg)
+        for i in range(sides):
+            ang = off + 2.0 * math.pi * i / sides
+            pts.append((cx + radius * math.cos(ang), cz + radius * math.sin(ang)))
+        return self.add_prism(pts, y_min, y_max, tex=tex, top_tex=top_tex, bottom_tex=bottom_tex, contents=contents)
+
+    def add_wedge(
+        self,
+        bmin: Vec3,
+        bmax: Vec3,
+        rise_dir: str = "+z",
+        tex: str = "default",
+        slope_tex: Optional[str] = None,
+        contents: int = BRUSH_SOLID,
+        surf_contents: int = SURF_DEFAULT,
+    ) -> Brush:
+        """Create a 5-plane solid ramp rising from y0 to y1 along rise_dir ('+x','-x','+z','-z')."""
+        x0, y0, z0 = min(bmin[0], bmax[0]), min(bmin[1], bmax[1]), min(bmin[2], bmax[2])
+        x1, y1, z1 = max(bmin[0], bmax[0]), max(bmin[1], bmax[1]), max(bmin[2], bmax[2])
+        dx, dy, dz = x1 - x0, y1 - y0, z1 - z0
+        faces: List[Face] = [Face((0.0, -1.0, 0.0), -y0, TexDef(tex), surf_contents)]
+
+        if rise_dir == "+z":
+            faces.append(Face((1.0, 0.0, 0.0), x1, TexDef(tex), surf_contents))
+            faces.append(Face((-1.0, 0.0, 0.0), -x0, TexDef(tex), surf_contents))
+            faces.append(Face((0.0, 0.0, 1.0), z1, TexDef(tex), surf_contents))
+            n = _v_norm((0.0, dz, -dy))
+            d = _v_dot(n, (x0, y0, z0))
+            faces.append(Face(n, d, TexDef(slope_tex or tex), surf_contents))
+        elif rise_dir == "-z":
+            faces.append(Face((1.0, 0.0, 0.0), x1, TexDef(tex), surf_contents))
+            faces.append(Face((-1.0, 0.0, 0.0), -x0, TexDef(tex), surf_contents))
+            faces.append(Face((0.0, 0.0, -1.0), -z0, TexDef(tex), surf_contents))
+            n = _v_norm((0.0, dz, dy))
+            d = _v_dot(n, (x0, y0, z1))
+            faces.append(Face(n, d, TexDef(slope_tex or tex), surf_contents))
+        elif rise_dir == "+x":
+            faces.append(Face((0.0, 0.0, 1.0), z1, TexDef(tex), surf_contents))
+            faces.append(Face((0.0, 0.0, -1.0), -z0, TexDef(tex), surf_contents))
+            faces.append(Face((1.0, 0.0, 0.0), x1, TexDef(tex), surf_contents))
+            n = _v_norm((-dy, dx, 0.0))
+            d = _v_dot(n, (x0, y0, z0))
+            faces.append(Face(n, d, TexDef(slope_tex or tex), surf_contents))
+        elif rise_dir == "-x":
+            faces.append(Face((0.0, 0.0, 1.0), z1, TexDef(tex), surf_contents))
+            faces.append(Face((0.0, 0.0, -1.0), -z0, TexDef(tex), surf_contents))
+            faces.append(Face((-1.0, 0.0, 0.0), -x0, TexDef(tex), surf_contents))
+            n = _v_norm((dy, dx, 0.0))
+            d = _v_dot(n, (x1, y0, z0))
+            faces.append(Face(n, d, TexDef(slope_tex or tex), surf_contents))
+        else:
+            raise ValueError(f"Invalid rise_dir '{rise_dir}', expected +x/-x/+z/-z")
+        return self.add_brush(faces, contents=contents)
+
+    def add_stairs(
+        self,
+        bmin: Vec3,
+        bmax: Vec3,
+        steps: int,
+        rise_dir: str = "+z",
+        tex: str = "default",
+        top_tex: Optional[str] = None,
+        contents: int = BRUSH_SOLID,
+    ) -> List[Brush]:
+        """Build a flight of solid convex stair steps rising along rise_dir."""
+        x0, y0, z0 = min(bmin[0], bmax[0]), min(bmin[1], bmax[1]), min(bmin[2], bmax[2])
+        x1, y1, z1 = max(bmin[0], bmax[0]), max(bmin[1], bmax[1]), max(bmin[2], bmax[2])
+        if steps < 1:
+            raise ValueError("steps must be >= 1")
+        out: List[Brush] = []
+        ft = {"+y": top_tex} if top_tex else None
+        for i in range(steps):
+            sy1 = y0 + (y1 - y0) * (i + 1) / steps
+            if rise_dir == "+z":
+                sz0 = z0 + (z1 - z0) * i / steps
+                sz1 = z0 + (z1 - z0) * (i + 1) / steps
+                out.append(self.add_box((x0, y0, sz0), (x1, sy1, sz1), tex=tex, face_tex=ft, contents=contents))
+            elif rise_dir == "-z":
+                sz1 = z1 - (z1 - z0) * i / steps
+                sz0 = z1 - (z1 - z0) * (i + 1) / steps
+                out.append(self.add_box((x0, y0, sz0), (x1, sy1, sz1), tex=tex, face_tex=ft, contents=contents))
+            elif rise_dir == "+x":
+                sx0 = x0 + (x1 - x0) * i / steps
+                sx1 = x0 + (x1 - x0) * (i + 1) / steps
+                out.append(self.add_box((sx0, y0, z0), (sx1, sy1, z1), tex=tex, face_tex=ft, contents=contents))
+            elif rise_dir == "-x":
+                sx1 = x1 - (x1 - x0) * i / steps
+                sx0 = x1 - (x1 - x0) * (i + 1) / steps
+                out.append(self.add_box((sx0, y0, z0), (sx1, sy1, z1), tex=tex, face_tex=ft, contents=contents))
+            else:
+                raise ValueError(f"Invalid rise_dir '{rise_dir}'")
+        return out
+
+    def add_room(
+        self,
+        interior_min: Vec3,
+        interior_max: Vec3,
+        wall_thick: float = 16.0,
+        floor_tex: str = "default",
+        wall_tex: str = "default",
+        ceil_tex: str = "default",
+        openings: Optional[Sequence[Opening]] = None,
+        trim_tex: Optional[str] = None,
+    ) -> List[Brush]:
+        """Build a watertight 6-sided room with optional rectangular openings in any wall/floor/ceil.
+
+        Opening coordinates are in world space along the wall's tangent axes:
+          - wall '-x' or '+x': u = Z, v = Y
+          - wall '-z' or '+z': u = X, v = Y
+          - wall '-y' or '+y': u = X, v = Z
+        """
+        x0, y0, z0 = interior_min
+        x1, y1, z1 = interior_max
+        t = wall_thick
+        by_wall: Dict[str, List[Tuple[float, float, float, float]]] = {
+            "-x": [], "+x": [], "-z": [], "+z": [], "-y": [], "+y": []
+        }
+        for op in openings or []:
+            if op.wall not in by_wall:
+                raise ValueError(f"Unknown wall '{op.wall}'")
+            by_wall[op.wall].append((op.u0, op.v0, op.u1, op.v1))
+
+        created: List[Brush] = []
+        edge_tex = trim_tex or wall_tex
+
+        # Floor (-y): spans outer X/Z [x0-t, x1+t] x [z0-t, z1+t]
+        for ru0, rv0, ru1, rv1 in _split_rect_around_holes(x0 - t, z0 - t, x1 + t, z1 + t, by_wall["-y"]):
+            created.append(self.add_box((ru0, y0 - t, rv0), (ru1, y0, rv1), tex=floor_tex))
+
+        # Ceiling (+y)
+        for ru0, rv0, ru1, rv1 in _split_rect_around_holes(x0 - t, z0 - t, x1 + t, z1 + t, by_wall["+y"]):
+            created.append(self.add_box((ru0, y1, rv0), (ru1, y1 + t, rv1), tex=ceil_tex))
+
+        # -Z wall (spans outer X [x0-t, x1+t], interior Y [y0, y1])
+        for ru0, rv0, ru1, rv1 in _split_rect_around_holes(x0 - t, y0, x1 + t, y1, by_wall["-z"]):
+            created.append(
+                self.add_box((ru0, rv0, z0 - t), (ru1, rv1, z0), tex=edge_tex, face_tex={"+z": wall_tex, "-z": wall_tex})
+            )
+
+        # +Z wall
+        for ru0, rv0, ru1, rv1 in _split_rect_around_holes(x0 - t, y0, x1 + t, y1, by_wall["+z"]):
+            created.append(
+                self.add_box((ru0, rv0, z1), (ru1, rv1, z1 + t), tex=edge_tex, face_tex={"+z": wall_tex, "-z": wall_tex})
+            )
+
+        # -X wall (spans interior Z [z0, z1], interior Y [y0, y1])
+        for ru0, rv0, ru1, rv1 in _split_rect_around_holes(z0, y0, z1, y1, by_wall["-x"]):
+            created.append(
+                self.add_box((x0 - t, rv0, ru0), (x0, rv1, ru1), tex=edge_tex, face_tex={"+x": wall_tex, "-x": wall_tex})
+            )
+
+        # +X wall
+        for ru0, rv0, ru1, rv1 in _split_rect_around_holes(z0, y0, z1, y1, by_wall["+x"]):
+            created.append(
+                self.add_box((x1, rv0, ru0), (x1 + t, rv1, ru1), tex=edge_tex, face_tex={"+x": wall_tex, "-x": wall_tex})
+            )
+
+        return created
+
+    # ------------------------------------------------------------------
+    # Archetype helpers
+    # ------------------------------------------------------------------
+
+    def add_archetype(
+        self,
+        arche_type: str,
+        origin: Vec3,
+        extra_pairs: Optional[Sequence[Tuple[str, str, str]]] = None,
+        arche_id: Optional[int] = None,
+    ) -> Archetype:
+        pairs = [
+            HPair("STRING", "type", arche_type),
+            HPair("VEC3D", "origin", f"{origin[0]:.3f} {origin[1]:.3f} {origin[2]:.3f}"),
+        ]
+        for ptype, key, val in extra_pairs or []:
+            pairs.append(HPair(ptype, key, val))
+        a = Archetype(type=arche_type, pairs=pairs, id=arche_id)
+        self.archetypes.append(a)
+        return a
+
+    def add_player_start(self, origin: Vec3, direction: Vec3 = (0.0, 0.0, 1.0)) -> Archetype:
+        d = _v_norm(direction)
+        return self.add_archetype(
+            "pos_player_start",
+            origin,
+            [("VEC3D", "direction", f"{d[0]:.3f} {d[1]:.3f} {d[2]:.3f}")],
+        )
+
+    def add_light(
+        self,
+        origin: Vec3,
+        value: float = 150.0,
+        color: Vec3 = (1.0, 1.0, 1.0),
+        style: str = "default",
+    ) -> Archetype:
+        return self.add_archetype(
+            "light",
+            origin,
+            [
+                ("FLOAT", "value", f"{value:.2f}"),
+                ("VEC3D", "color", f"{color[0]:.3f} {color[1]:.3f} {color[2]:.3f}"),
+                ("STRING", "style", style),
+            ],
+        )
+
+    def add_spotlight(
+        self,
+        origin: Vec3,
+        direction: Vec3 = (0.0, -1.0, 0.0),
+        value: float = 300.0,
+        angle: float = 45.0,
+        falloff: float = 0.8,
+        color: Vec3 = (1.0, 0.9, 0.8),
+    ) -> Archetype:
+        return self.add_archetype(
+            "spotlight",
+            origin,
+            [
+                ("VEC3D", "direction", f"{direction[0]:.3f} {direction[1]:.3f} {direction[2]:.3f}"),
+                ("FLOAT", "value", f"{value:.2f}"),
+                ("FLOAT", "angle", f"{angle:.2f}"),
+                ("FLOAT", "falloff", f"{falloff:.3f}"),
+                ("VEC3D", "color", f"{color[0]:.3f} {color[1]:.3f} {color[2]:.3f}"),
+            ],
+        )
+
+    def add_sector(
+        self,
+        origin: Vec3,
+        name: str = "sector0",
+        ambient: Vec3 = (0.15, 0.15, 0.15),
+        fog: Vec3 = (0.0, 0.0, 0.0),
+        fog_dense: float = 0.0,
+    ) -> Archetype:
+        return self.add_archetype(
+            "sector",
+            origin,
+            [
+                ("STRING", "name", name),
+                ("VEC3D", "ambient", f"{ambient[0]:.3f} {ambient[1]:.3f} {ambient[2]:.3f}"),
+                ("VEC3D", "fog", f"{fog[0]:.3f} {fog[1]:.3f} {fog[2]:.3f}"),
+                ("FLOAT", "fog_dense", f"{fog_dense:.3f}"),
+            ],
+        )
+
+    def add_psys(self, origin: Vec3, style: str = "fire2") -> Archetype:
+        return self.add_archetype("psys", origin, [("STRING", "style", style)])
+
+    # ------------------------------------------------------------------
+    # Load / Save
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def load(cls, wire_path: str | Path) -> "WireProject":
+        wp = Path(wire_path).resolve()
+        lines = [ln.strip() for ln in wp.read_text(encoding="latin-1").splitlines() if ln.strip()]
+        if len(lines) < 2:
+            raise ValueError(f"Invalid .wire file (expected 2 lines): {wp}")
+        prodir_rel, outdir_rel = lines[0], lines[1]
+        prodir = (wp.parent / prodir_rel).resolve()
+
+        proj = cls()
+        proj.wire_path = wp
+        proj.prodir = prodir_rel
+        proj.outdir = outdir_rel
+
+        ids_file = prodir / "ids"
+        if ids_file.is_file():
+            toks = tokenize_hobj(ids_file.read_text(encoding="latin-1"))
+            if toks:
+                proj.next_free_id = max(1, int(toks[0]))
+
+        sbrush_file = prodir / "sbrush"
+        if sbrush_file.is_file():
+            proj._parse_sbrush(sbrush_file.read_text(encoding="latin-1"))
+
+        ats_hobj = prodir / "ats.hobj"
+        ats_class = prodir / "ats.class"
+        ats_old = prodir / "ats"
+        if ats_hobj.is_file():
+            proj._load_arche_hobj(ats_hobj)
+        elif ats_class.is_file():
+            proj._load_arche_hobj(ats_class)
+        elif ats_old.is_file():
+            proj._load_arche_old(ats_old)
+
+        cs_hobj = prodir / "csurfaces.hobj"
+        cs_class = prodir / "csurfaces.class"
+        if cs_hobj.is_file():
+            proj._load_csurfaces(cs_hobj)
+        elif cs_class.is_file():
+            proj._load_csurfaces(cs_class)
+
+        cp_hobj = prodir / "cpolys.hobj"
+        cp_class = prodir / "cpolys.class"
+        if cp_hobj.is_file():
+            proj._load_cpolys(cp_hobj)
+        elif cp_class.is_file():
+            proj._load_cpolys(cp_class)
+
+        return proj
+
+    def _parse_sbrush(self, text: str) -> None:
+        toks = tokenize_hobj(text)
+        pos = 0
+        n = len(toks)
+        if pos + 2 >= n or toks[pos] != "WireType" or toks[pos + 1] != "2" or toks[pos + 2] != "{":
+            raise ValueError("Invalid sbrush header (expected WireType 2 {)")
+        pos += 3
+
+        while pos < n:
+            if toks[pos] == "}":
+                break
+            if toks[pos] != "{":
+                raise ValueError(f"Expected '{{' for brush at token {pos}: {toks[pos]}")
+            pos += 1
+            bid: Optional[int] = None
+            bcontents = BRUSH_SOLID
+            if pos < n and toks[pos].startswith("*"):
+                bid = int(toks[pos][1:])
+                self.register_id(bid)
+                pos += 1
+            if pos < n and toks[pos].startswith("b"):
+                bcontents = int(toks[pos][1:]) or BRUSH_SOLID
+                pos += 1
+
+            faces: List[Face] = []
+            while pos < n and toks[pos] != "}":
+                if toks[pos] != "{":
+                    raise ValueError(f"Expected '{{' for face at token {pos}: {toks[pos]}")
+                pos += 1
+                if toks[pos] != "(":
+                    raise ValueError(f"Expected '(' at token {pos}")
+                pos += 1
+                norm = (float(toks[pos]), float(toks[pos + 1]), float(toks[pos + 2]))
+                pos += 3
+                if toks[pos] != ")":
+                    raise ValueError(f"Expected ')' at token {pos}")
+                pos += 1
+                dist = float(toks[pos])
+                ident = toks[pos + 1]
+                rotate = float(toks[pos + 2])
+                sx, sy = float(toks[pos + 3]), float(toks[pos + 4])
+                shx, shy = float(toks[pos + 5]), float(toks[pos + 6])
+                pos += 7
+
+                scontents = SURF_DEFAULT
+                if pos < n and toks[pos].startswith("s"):
+                    scontents = int(toks[pos][1:]) or SURF_DEFAULT
+                    if bcontents == BRUSH_SOLID and scontents == (SURF_OPEN | SURF_TEXTURE):
+                        scontents = SURF_DEFAULT
+                    pos += 1
+
+                fid: Optional[int] = None
+                if pos < n and toks[pos].startswith("*"):
+                    fid = int(toks[pos][1:])
+                    self.register_id(fid)
+                    pos += 1
+
+                if pos >= n or toks[pos] != "}":
+                    raise ValueError(f"Expected '}}' at end of face token {pos}")
+                pos += 1
+                faces.append(
+                    Face(
+                        norm=norm,
+                        dist=dist,
+                        texdef=TexDef(ident=ident, rotate=rotate, scale=(sx, sy), shift=(shx, shy)),
+                        contents=scontents,
+                        id=fid,
+                    )
+                )
+            pos += 1  # closing '}' of brush
+            self.brushes.append(Brush(faces=faces, contents=bcontents, id=bid))
+
+    def _load_arche_hobj(self, path: Path) -> None:
+        root = load_hobj(path)
+        for ch in root.iter_children("*"):
+            aid = int(ch.name[1:]) if ch.name.startswith("#") and ch.name[1:].isdigit() else None
+            self.register_id(aid)
+            pairs = list(ch.pairs)
+            a = Archetype(type=ch.type, pairs=pairs, id=aid, name=ch.name)
+            if a.get_value("type") is None:
+                a.set_pair("STRING", "type", ch.type)
+            if a.get_value("name") is None:
+                a.set_pair("STRING", "name", ch.name)
+            self.archetypes.append(a)
+
+    def _load_arche_old(self, path: Path) -> None:
+        toks = tokenize_hobj(path.read_text(encoding="latin-1"))
+        pos = 0
+        n = len(toks)
+        if n < 3 or toks[0] != "ArcheType" or toks[1] != "1" or toks[2] != "{":
+            return
+        pos = 3
+        while pos < n and toks[pos] != "}":
+            if toks[pos] != "{":
+                break
+            pos += 1
+            pairs: List[HPair] = []
+            while pos < n and toks[pos] != "}":
+                if toks[pos] != "{":
+                    break
+                pos += 1
+                pairs.append(HPair(toks[pos], toks[pos + 1], toks[pos + 2]))
+                pos += 3
+                if pos < n and toks[pos] == "}":
+                    pos += 1
+            if pos < n and toks[pos] == "}":
+                pos += 1
+            atype = "generic"
+            for p in pairs:
+                if p.key == "type":
+                    atype = p.value
+                    break
+            self.archetypes.append(Archetype(type=atype, pairs=pairs))
+
+    def _load_csurfaces(self, path: Path) -> None:
+        root = load_hobj(path)
+        for ch in root.iter_children("csurface"):
+            cs = CSurface.from_hobj(ch)
+            self.register_id(cs.id)
+            self.csurfaces.append(cs)
+
+    def _load_cpolys(self, path: Path) -> None:
+        root = load_hobj(path)
+        for ch in root.iter_children("cpoly"):
+            self.cpolys.append(CPoly(raw=ch))
+
+    def save(self, wire_path: str | Path) -> Path:
+        """Write .wire and complete .d/ project directory (compatible with wired2 and process3)."""
+        self.ensure_ids()
+        wp = Path(wire_path).resolve()
+        if wp.suffix != ".wire":
+            wp = wp.with_suffix(".wire")
+        prodir_rel = wp.stem + ".d"
+        prodir = wp.parent / prodir_rel
+        prodir.mkdir(parents=True, exist_ok=True)
+
+        wp.write_text(f"{prodir_rel}\n{prodir_rel}\n", encoding="latin-1")
+        (prodir / "ids").write_text(f"{self.next_free_id}\n", encoding="latin-1")
+
+        # Write sbrush (WireType 2)
+        sb_lines = ["WireType 2", "{"]
+        for b in self.brushes:
+            sb_lines.append(" {")
+            sb_lines.append(f" *{b.id}")
+            sb_lines.append(f" b{b.contents}")
+            for f in b.faces:
+                nstr = " ".join(_fmt_num(c) for c in f.norm)
+                td = f.texdef
+                sb_lines.append(
+                    f"\t{{ ( {nstr} ) {f.dist:.6f} {td.ident} "
+                    f"{_fmt_num(td.rotate)} {_fmt_num(td.scale[0])} {_fmt_num(td.scale[1])} "
+                    f"{_fmt_num(td.shift[0])} {_fmt_num(td.shift[1])} "
+                    f"s{f.contents} *{f.id}  }}"
+                )
+            sb_lines.append(" }")
+        sb_lines.append("}\n")
+        (prodir / "sbrush").write_text("\n".join(sb_lines), encoding="latin-1")
+
+        # Write sbrush.hobj (matching Test_WriteHObj in WWM.cc)
+        sb_root = HObj("sbrushes", "sbrush0")
+        for b in self.brushes:
+            bobj = HObj("brush", f"#{b.id}")
+            bobj.pairs.append(HPair("int", "content", str(b.contents)))
+            for f in b.faces:
+                fobj = HObj("face", f"#{f.id}")
+                fobj.pairs.append(HPair("vec3d", "norm", f"{f.norm[0]:.6f} {f.norm[1]:.6f} {f.norm[2]:.6f}"))
+                fobj.pairs.append(HPair("float", "dist", f"{f.dist:.6f}"))
+                fobj.pairs.append(HPair("int", "content", str(f.contents)))
+                fobj.pairs.append(HPair("string", "ident", f.texdef.ident))
+                fobj.pairs.append(HPair("float", "rotate", f"{f.texdef.rotate:.6f}"))
+                fobj.pairs.append(HPair("vec2d", "shift", f"{f.texdef.shift[0]:.6f} {f.texdef.shift[1]:.6f}"))
+                fobj.pairs.append(HPair("vec2d", "scale", f"{f.texdef.scale[0]:.6f} {f.texdef.scale[1]:.6f}"))
+                bobj.children.append(fobj)
+            sb_root.children.append(bobj)
+        save_hobj(sb_root, prodir / "sbrush.hobj")
+
+        # Write ats.hobj
+        at_root = HObj("archetypes", "archetypes0")
+        for a in self.archetypes:
+            aname = a.name or f"#{a.id}"
+            aobj = HObj(a.type, aname)
+            for p in a.pairs:
+                if p.key in ("type", "name"):
+                    continue
+                aobj.pairs.append(HPair(p.type, p.key, p.value))
+            at_root.children.append(aobj)
+        save_hobj(at_root, prodir / "ats.hobj")
+
+        # Write csurfaces.hobj
+        cs_root = HObj("csurfaces", "csurface0")
+        for cs in self.csurfaces:
+            cs_root.children.append(cs.to_hobj(cs.name or f"#{cs.id}"))
+        save_hobj(cs_root, prodir / "csurfaces.hobj")
+
+        # Write cpolys.hobj
+        cp_root = HObj("cpolys", "cpolys0")
+        for cp in self.cpolys:
+            cp_root.children.append(cp.raw)
+        save_hobj(cp_root, prodir / "cpolys.hobj")
+
+        self.wire_path = wp
+        self.prodir = prodir_rel
+        self.outdir = prodir_rel
+        return wp
+
+    # ------------------------------------------------------------------
+    # Inspection, validation & snapshot rendering
+    # ------------------------------------------------------------------
+
+    def bounds(self) -> Optional[Tuple[Vec3, Vec3]]:
+        mn = [1e18, 1e18, 1e18]
+        mx = [-1e18, -1e18, -1e18]
+        any_b = False
+        for b in self.brushes:
+            bb = b.compute_bounds()
+            if not bb:
+                continue
+            any_b = True
+            for k in range(3):
+                mn[k] = min(mn[k], bb[0][k])
+                mx[k] = max(mx[k], bb[1][k])
+        if not any_b:
+            return None
+        return ((mn[0], mn[1], mn[2]), (mx[0], mx[1], mx[2]))
+
+    def summary(self) -> Dict[str, object]:
+        by_contents: Dict[int, int] = {}
+        textures = set()
+        for b in self.brushes:
+            by_contents[b.contents] = by_contents.get(b.contents, 0) + 1
+            for f in b.faces:
+                textures.add(f.texdef.ident)
+        by_arche: Dict[str, int] = {}
+        for a in self.archetypes:
+            by_arche[a.type] = by_arche.get(a.type, 0) + 1
+        return {
+            "brushes": len(self.brushes),
+            "brushes_by_contents": by_contents,
+            "archetypes": len(self.archetypes),
+            "archetypes_by_type": by_arche,
+            "csurfaces": len(self.csurfaces),
+            "cpolys": len(self.cpolys),
+            "unique_textures": sorted(textures),
+            "bounds": self.bounds(),
+        }
+
+    def validate(self, catalog: Optional[TextureCatalog] = None) -> ValidationReport:
+        rep = ValidationReport()
+        seen_ids = set()
+        solid_brushes: List[Tuple[int, Brush]] = []
+
+        for idx, b in enumerate(self.brushes):
+            if b.id is not None:
+                if b.id in seen_ids:
+                    rep.warnings.append(f"Duplicate brush ID {b.id}")
+                seen_ids.add(b.id)
+            if len(b.faces) < 4:
+                rep.errors.append(f"Brush #{b.id or idx} has fewer than 4 faces ({len(b.faces)})")
+                continue
+
+            for fidx, f in enumerate(b.faces):
+                nlen = _v_len(f.norm)
+                if abs(nlen - 1.0) > 1e-2:
+                    rep.errors.append(f"Brush #{b.id or idx} face {fidx} has non-unit normal len={nlen:.4f}")
+                if catalog is not None and f.texdef.ident != "default" and not catalog.has(f.texdef.ident):
+                    rep.warnings.append(f"Brush #{b.id or idx} uses unknown/missing texture '{f.texdef.ident}'")
+
+            bb = b.compute_bounds()
+            if bb is None:
+                rep.errors.append(f"Brush #{b.id or idx} is degenerate (all faces clipped away)")
+            else:
+                for k in range(3):
+                    if abs(bb[0][k]) >= BASE_POLY_EXTENT * 0.9 or abs(bb[1][k]) >= BASE_POLY_EXTENT * 0.9:
+                        rep.errors.append(
+                            f"Brush #{b.id or idx} is unbounded (extends to ±{BASE_POLY_EXTENT:.0f} on axis {k})"
+                        )
+                        break
+                if b.contents == BRUSH_SOLID:
+                    solid_brushes.append((idx, b))
+
+        arche_types = {a.type for a in self.archetypes}
+        if not (arche_types & {"pos_player_start", "pos_player", "spectator"}):
+            rep.warnings.append("No player spawn archetype (pos_player_start / pos_player / spectator)")
+        if "sector" not in arche_types:
+            rep.warnings.append("No 'sector' archetype (needed by process3 leafflood/gather)")
+        if not (arche_types & {"light", "spotlight", "dlight", "facelight"}):
+            rep.warnings.append("No light archetypes")
+
+        for aidx, a in enumerate(self.archetypes):
+            org = a.origin()
+            if org is None:
+                rep.warnings.append(f"Archetype {a.type} ({a.name or aidx}) missing valid 'origin'")
+                continue
+            for bidx, b in solid_brushes:
+                if b.contains_point(org):
+                    rep.errors.append(
+                        f"Archetype {a.type} ({a.name or aidx}) at {org} is inside solid brush #{b.id or bidx}"
+                    )
+                    break
+
+        return rep
+
+    def snapshot(
+        self,
+        out_path: str | Path,
+        *,
+        out_xz: Optional[str | Path] = None,
+        out_y: Optional[str | Path] = None,
+        out_cam: Optional[str | Path] = None,
+        size: Tuple[int, int] = (640, 480),
+        cam: Optional[Tuple[Vec3, Vec3]] = None,
+        cam_zoom: float = 4.0,
+        cam_wire: bool = False,
+        origin: Optional[Vec3] = None,
+        zoom: Optional[float] = None,
+        grid: int = 64,
+        wired_bin: Optional[str | Path] = None,
+        cdb_path: Optional[str | Path] = None,
+    ) -> Path:
+        if not self.wire_path:
+            raise RuntimeError("Project must be saved to a .wire path before calling snapshot()")
+
+        wb = Path(wired_bin) if wired_bin else default_wired_bin()
+        cdb = Path(cdb_path) if cdb_path else default_cdb_path()
+        out = Path(out_path).resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
+
+        cmd = [str(wb), "--snapshot", "--size", f"{size[0]}x{size[1]}", "--grid", str(grid), "--cam-zoom", str(cam_zoom)]
+        if out_path:
+            cmd += ["--out", str(out)]
+        if out_xz:
+            cmd += ["--out-xz", str(Path(out_xz).resolve())]
+        if out_y:
+            cmd += ["--out-y", str(Path(out_y).resolve())]
+        if out_cam:
+            cmd += ["--out-cam", str(Path(out_cam).resolve())]
+        if cam is not None:
+            f, t = cam
+            cmd += ["--cam", str(f[0]), str(f[1]), str(f[2]), str(t[0]), str(t[1]), str(t[2])]
+        if cam_wire:
+            cmd.append("--cam-wire")
+        if origin is not None:
+            cmd += ["--origin", str(origin[0]), str(origin[1]), str(origin[2])]
+        if zoom is not None:
+            cmd += ["--zoom", str(zoom)]
+        cmd.append(str(self.wire_path))
+
+        env = os.environ.copy()
+        env["QT_QPA_PLATFORM"] = "offscreen"
+        env["LC_NUMERIC"] = "C"
+        if cdb.is_file():
+            env["GSCONF_CDB"] = str(cdb)
+
+        res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"wired --snapshot failed (exit {res.returncode}):\n{res.stdout}\n{res.stderr}")
+        return out

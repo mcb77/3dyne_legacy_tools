@@ -12,6 +12,8 @@ build
 .cproject
 .project
 .settings/
+__pycache__/
+*.pyc
 
 util/cdbtools/cdbadd
 util/cdbtools/cdbget

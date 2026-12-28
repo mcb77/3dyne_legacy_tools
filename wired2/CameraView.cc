@@ -247,6 +247,9 @@ void CameraView::setCamera( vec3d_t from, vec3d_t to )
 
 	drawSelf();
 
+	if ( wired_i->isHeadless() )
+		return;
+
 	sprintf( tmp, "%s/camera", wired_i->getProjectDir() );
 	h = fopen( tmp, "w" );
 	if ( !h )

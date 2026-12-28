@@ -93,6 +93,7 @@ public:
 	void renderCSurfaces( void );
 	void renderCPolys( void );
 	void render_csg( void );
+	const QPixmap *getScreenPixmap( void ) const { return qpm_screen; }
 
 
 	// draw

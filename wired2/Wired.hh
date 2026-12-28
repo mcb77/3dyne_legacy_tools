@@ -168,13 +168,37 @@ private:
 #define EM_BRUSH_EXTRUDE	( 2 )
 #define EM_BRUSH_FACESCALE	( 3 )
 
+struct WiredSnapshotOptions
+{
+	bool		enabled = false;
+	QString		out_composite;
+	QString		out_xz;
+	QString		out_y;
+	QString		out_cam;
+	int		width = 800;
+	int		height = 600;
+	bool		has_cam = false;
+	vec3d_t		cam_origin = { 0, 0, 0 };
+	vec3d_t		cam_lookat = { 0, 0, 64 };
+	float		cam_zoom = 4.0f;
+	bool		cam_wire = false;
+	bool		has_origin = false;
+	vec3d_t		origin = { 0, 0, 0 };
+	bool		has_zoom = false;
+	float		zoom = 0.5f;
+	int		grid = 64;
+};
+
 class Wired : public QWidget
 {
 	Q_OBJECT
 
 public:
-	Wired( QWidget* parent = NULL, const char* name = NULL );
+	Wired( QWidget* parent = NULL, const char* name = NULL, bool headless = false );
 	virtual ~Wired();
+
+	bool		renderSnapshot( const WiredSnapshotOptions &opts );
+	void		flushPaintThread( void );
 
 	void		updateViews( void );
 	void		redrawViews( void );
@@ -199,6 +223,7 @@ public:
 	void		disableAccel( void );
 
 	char*		getProjectDir( void ) { return prodir; }
+	bool		isHeadless( void ) const { return headless_mode; }
 
 // configuration
 	void		loadConfig();
@@ -311,6 +336,7 @@ private slots:
 	void		guiFileSlot();
 	void		guiFileQuitSlot();
 	void		guiFileOpenSlot();
+	void		guiFileReloadSlot();
 	void		guiFileSaveSlot();
 	void		guiFileSaveAsSlot();
 	void		guiFileNewSlot();
@@ -415,6 +441,7 @@ private:
 	int		buttonstate;
 
 	bool		xzswapflag; // false = original, true = xz-swap
+	bool		headless_mode;
 
 	// fix me: this shouldn't happend here
 	texturedef_t	currenttexdef;

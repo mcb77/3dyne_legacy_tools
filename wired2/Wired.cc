@@ -99,11 +99,118 @@ constexpr int W_SHIFT = static_cast<int>( Qt::ShiftModifier );
 constexpr int W_CTRL  = static_cast<int>( Qt::ControlModifier );
 }
 
+static void printUsage( const char *prog )
+{
+	printf(
+		"Usage: %s [options] [project.wire]\n"
+		"\n"
+		"Options:\n"
+		"  --snapshot              Headless snapshot mode (use with QT_QPA_PLATFORM=offscreen)\n"
+		"  --out PATH              Save 3-panel composite PNG (XZ + Y + 3D Camera)\n"
+		"  --out-xz PATH           Save XZ top-down view PNG\n"
+		"  --out-y PATH            Save Y front/elevation view PNG\n"
+		"  --out-cam PATH          Save 3D camera view PNG\n"
+		"  --size WxH              Per-viewport snapshot size (default: 800x600)\n"
+		"  --cam X Y Z LX LY LZ    Set 3D camera origin and look-at target\n"
+		"  --cam-zoom F            Set 3D camera zoom (default: 4.0)\n"
+		"  --cam-wire              Render 3D camera as wireframe instead of textured\n"
+		"  --origin X Y Z          Set 2D view center (default: auto-center on level)\n"
+		"  --zoom F                Set 2D view zoom scale (default: auto-fit level)\n"
+		"  --grid N                Set 2D grid spacing (default: 64)\n"
+		"  -h, --help              Show this help\n",
+		prog );
+}
+
 int main( int argc, char *argv[] )
 {
-//	char cwd[256];
-//	getcwd( cwd, 255 );
-//	printf("cwd: %s\n", cwd);
+	WiredSnapshotOptions snap;
+	const char *wire_arg = NULL;
+
+	for ( int i = 1; i < argc; ++i )
+	{
+		if ( !strcmp( argv[i], "-h" ) || !strcmp( argv[i], "--help" ) )
+		{
+			printUsage( argv[0] );
+			return 0;
+		}
+		else if ( !strcmp( argv[i], "--snapshot" ) )
+		{
+			snap.enabled = true;
+		}
+		else if ( !strcmp( argv[i], "--out" ) && i + 1 < argc )
+		{
+			snap.enabled = true;
+			snap.out_composite = QString::fromLocal8Bit( argv[++i] );
+		}
+		else if ( !strcmp( argv[i], "--out-xz" ) && i + 1 < argc )
+		{
+			snap.enabled = true;
+			snap.out_xz = QString::fromLocal8Bit( argv[++i] );
+		}
+		else if ( !strcmp( argv[i], "--out-y" ) && i + 1 < argc )
+		{
+			snap.enabled = true;
+			snap.out_y = QString::fromLocal8Bit( argv[++i] );
+		}
+		else if ( !strcmp( argv[i], "--out-cam" ) && i + 1 < argc )
+		{
+			snap.enabled = true;
+			snap.out_cam = QString::fromLocal8Bit( argv[++i] );
+		}
+		else if ( !strcmp( argv[i], "--size" ) && i + 1 < argc )
+		{
+			int w = 0, h = 0;
+			if ( sscanf( argv[++i], "%dx%d", &w, &h ) == 2 && w >= 64 && h >= 64 )
+			{
+				snap.width = w;
+				snap.height = h;
+			}
+		}
+		else if ( !strcmp( argv[i], "--cam" ) && i + 6 < argc )
+		{
+			snap.has_cam = true;
+			snap.cam_origin[0] = atof( argv[++i] );
+			snap.cam_origin[1] = atof( argv[++i] );
+			snap.cam_origin[2] = atof( argv[++i] );
+			snap.cam_lookat[0] = atof( argv[++i] );
+			snap.cam_lookat[1] = atof( argv[++i] );
+			snap.cam_lookat[2] = atof( argv[++i] );
+		}
+		else if ( !strcmp( argv[i], "--cam-zoom" ) && i + 1 < argc )
+		{
+			snap.cam_zoom = atof( argv[++i] );
+		}
+		else if ( !strcmp( argv[i], "--cam-wire" ) )
+		{
+			snap.cam_wire = true;
+		}
+		else if ( !strcmp( argv[i], "--origin" ) && i + 3 < argc )
+		{
+			snap.has_origin = true;
+			snap.origin[0] = atof( argv[++i] );
+			snap.origin[1] = atof( argv[++i] );
+			snap.origin[2] = atof( argv[++i] );
+		}
+		else if ( !strcmp( argv[i], "--zoom" ) && i + 1 < argc )
+		{
+			snap.has_zoom = true;
+			snap.zoom = atof( argv[++i] );
+		}
+		else if ( !strcmp( argv[i], "--grid" ) && i + 1 < argc )
+		{
+			snap.grid = atoi( argv[++i] );
+		}
+		else if ( argv[i][0] != '-' && !wire_arg )
+		{
+			wire_arg = argv[i];
+		}
+		else
+		{
+			fprintf( stderr, "Unknown or incomplete option: %s\n", argv[i] );
+			printUsage( argv[0] );
+			return 1;
+		}
+	}
 
 	if ( !getenv( "QT_QPA_FONTDIR" ) )
 	{
@@ -147,12 +254,30 @@ int main( int argc, char *argv[] )
 	Wired		*wired;
 
 	wiredapp.setFont( wiredfont );
-	wired = new Wired();
+	wired = new Wired( NULL, NULL, snap.enabled );
+
+	if ( snap.enabled )
+	{
+		if ( !wire_arg )
+		{
+			fprintf( stderr, "Error: --snapshot requires a project.wire path\n" );
+			return 1;
+		}
+		if ( snap.out_composite.isEmpty() && snap.out_xz.isEmpty() &&
+		     snap.out_y.isEmpty() && snap.out_cam.isEmpty() )
+		{
+			fprintf( stderr, "Error: specify at least one of --out, --out-xz, --out-y, --out-cam\n" );
+			return 1;
+		}
+		wired->loadWire( wire_arg );
+		bool ok = wired->renderSnapshot( snap );
+		return ok ? 0 : 1;
+	}
 
 	wired->show();
-	if( argc >= 2 )
+	if( wire_arg )
 	{
-		wired->loadWire( ( const char* )argv[1] );
+		wired->loadWire( wire_arg );
 	}
 	return wiredapp.exec();
 }
@@ -332,11 +457,13 @@ brush_t* ClipBoard::pasteBrush( void )
 
 
 
-Wired::Wired( QWidget* parent, const char* name )
+Wired::Wired( QWidget* parent, const char* name, bool headless )
 	: QWidget( parent )
 {
 	if ( name )
 		setObjectName( name );
+
+	headless_mode = headless;
 	const char*	zoomnames[] = {
 		"4/1",
 		"2/1",
@@ -462,7 +589,8 @@ Wired::Wired( QWidget* parent, const char* name )
 	setWindowTitle( "WirED" );
 	brushsetting_wdg_i = new BrushSettingWdg();
 	brushsetting_wdg_i->setWindowTitle( "Brush Settings" );
-	brushsetting_wdg_i->show();
+	if ( !headless_mode )
+		brushsetting_wdg_i->show();
 	brushsetting_wdg_i->setBrushContents( BRUSH_CONTENTS_SOLID );
 //	brushsetting_wdg_i->setSurfaceContents( SURFACE_CONTENTS_CLOSE|SURFACE_CONTENTS_TEXTURE);
 	connect( brushsetting_wdg_i, SIGNAL( CSTexDefChanged( void ) ), this, SLOT( CSTexDefChangedSlot( void ) ) );
@@ -564,6 +692,10 @@ Wired::Wired( QWidget* parent, const char* name )
 		connect( sc_open, SIGNAL( activated() ), this, SLOT( guiFileOpenSlot() ) );
 		shortcuts.append( sc_open );
 
+		QShortcut *sc_reload = new QShortcut( QKeySequence( Qt::Key_R | W_CTRL ), this );
+		connect( sc_reload, SIGNAL( activated() ), this, SLOT( guiFileReloadSlot() ) );
+		shortcuts.append( sc_reload );
+
 		QShortcut *sc_quit = new QShortcut( QKeySequence( Qt::Key_Q | W_CTRL ), this );
 		connect( sc_quit, SIGNAL( activated() ), this, SLOT( guiFileQuitSlot() ) );
 		shortcuts.append( sc_quit );
@@ -581,6 +713,7 @@ Wired::Wired( QWidget* parent, const char* name )
 	qpm_filepopup->addAction( "New ...", this, SLOT( guiFileNewSlot() ) );
 	qpm_filepopup->addSeparator();
 	qpm_filepopup->addAction( QIcon( QPixmap( (const char**) i_open ) ), "Open ...", QKeySequence( Qt::Key_O | W_CTRL ), this, SLOT( guiFileOpenSlot() ) );
+	qpm_filepopup->addAction( "Reload", QKeySequence( Qt::Key_R | W_CTRL ), this, SLOT( guiFileReloadSlot() ) );
 	qpm_filepopup->addSeparator();
 	qpm_filepopup->addAction( QIcon( QPixmap( (const char**) i_save ) ), "Save", this, SLOT( guiFileSaveSlot() ) );
 	qpm_filepopup->addAction( "Save as ...", this, SLOT( guiFileSaveAsSlot() ) );
@@ -911,6 +1044,272 @@ void Wired::deferredRedrawSlot( void )
 	redrawViews();
 }
 
+void Wired::flushPaintThread( void )
+{
+	if ( qt_paintthread )
+		qt_paintthread->stop();
+	int guard = 0;
+	while ( updatestate != UPDATE_FINISH && guard < 10000 )
+	{
+		paintThreadSlot();
+		if ( qt_paintthread )
+			qt_paintthread->stop();
+		guard++;
+	}
+}
+
+bool Wired::renderSnapshot( const WiredSnapshotOptions &opts )
+{
+	int vw = qMax( 64, opts.width );
+	int vh = qMax( 64, opts.height );
+
+	// Ensure offscreen widgets are realized so resizeEvent allocates backbuffers & zbuffer
+	resize( vw + 384, vh * 2 + 32 );
+	show();
+	QApplication::processEvents();
+	if ( qt_redraw )
+		qt_redraw->stop();
+	if ( qt_paintthread )
+		qt_paintthread->stop();
+
+	xzview->setGeometry( 0, 0, vw + 16, vh + 16 );
+	yview->setGeometry( 0, vh + 16, vw + 16, vh );
+	cameraview->setGeometry( vw + 16, 0, vw, vh );
+	QApplication::processEvents();
+	if ( qt_redraw )
+		qt_redraw->stop();
+	if ( qt_paintthread )
+		qt_paintthread->stop();
+
+	// Compute world bounding box across all brushes
+	vec3d_t bmin = {  1e9f,  1e9f,  1e9f };
+	vec3d_t bmax = { -1e9f, -1e9f, -1e9f };
+	bool has_bounds = false;
+	for ( brush_t *b = wwm_i->getFirstBrush(); b; b = b->next )
+	{
+		for ( int k = 0; k < 3; ++k )
+		{
+			if ( b->min[k] < bmin[k] ) bmin[k] = b->min[k];
+			if ( b->max[k] > bmax[k] ) bmax[k] = b->max[k];
+		}
+		has_bounds = true;
+	}
+	if ( !has_bounds )
+	{
+		Vec3dInit( bmin, -512, -256, -512 );
+		Vec3dInit( bmax,  512,  256,  512 );
+	}
+
+	vec3d_t center;
+	if ( opts.has_origin )
+	{
+		Vec3dInit( center, opts.origin[0], opts.origin[1], opts.origin[2] );
+	}
+	else
+	{
+		center[0] = 0.5f * ( bmin[0] + bmax[0] );
+		center[1] = 0.5f * ( bmin[1] + bmax[1] );
+		center[2] = 0.5f * ( bmin[2] + bmax[2] );
+	}
+
+	float zoom = opts.zoom;
+	if ( !opts.has_zoom )
+	{
+		float sx = qMax( 64.0f, bmax[0] - bmin[0] );
+		float sy = qMax( 64.0f, bmax[1] - bmin[1] );
+		float sz = qMax( 64.0f, bmax[2] - bmin[2] );
+		float zx = ( vw * 0.85f ) / sx;
+		float zz = ( vh * 0.85f ) / sz;
+		float zy = ( vh * 0.85f ) / sy;
+		zoom = qMin( zx, qMin( zz, zy ) );
+		if ( zoom < 0.02f ) zoom = 0.02f;
+		if ( zoom > 4.0f ) zoom = 4.0f;
+	}
+
+	vec2d_t xz_orig = { center[0], center[2] };
+	vec2d_t y_orig  = { center[0], center[1] };
+
+	xzview->setGrid( opts.grid );
+	yview->setGrid( opts.grid );
+	xzview->setOrigin( xz_orig );
+	yview->setOrigin( y_orig );
+	xzview->setZoom( zoom, 100, 10, 5 );
+	yview->setZoom( zoom, 100, 10, 5 );
+
+	// Configure camera
+	vec3d_t cam_from, cam_to;
+	if ( opts.has_cam )
+	{
+		Vec3dInit( cam_from, opts.cam_origin[0], opts.cam_origin[1], opts.cam_origin[2] );
+		Vec3dInit( cam_to, opts.cam_lookat[0], opts.cam_lookat[1], opts.cam_lookat[2] );
+	}
+	else
+	{
+		bool found_spawn = false;
+		for ( arche_t *a = wwm_i->getFirstArche(); a; a = a->next )
+		{
+			kvpair_t *tp = AT_GetPair( a, "type" );
+			kvpair_t *op = AT_GetPair( a, "origin" );
+			if ( !tp || !op )
+				continue;
+			if ( !strcmp( tp->value, "pos_player_start" ) ||
+			     !strcmp( tp->value, "pos_player" ) ||
+			     !strcmp( tp->value, "spectator" ) )
+			{
+				AT_CastValueToVec3d( cam_from, op->value );
+				if ( strcmp( tp->value, "spectator" ) != 0 )
+					cam_from[1] += 32.0f;
+				vec3d_t dir = { 0, 0, 1 };
+				kvpair_t *dp = AT_GetPair( a, "direction" );
+				if ( dp )
+				{
+					AT_CastValueToVec3d( dir, dp->value );
+					if ( Vec3dLen( dir ) < 0.001f )
+						Vec3dInit( dir, 0, 0, 1 );
+					else
+						Vec3dUnify( dir );
+				}
+				Vec3dMA( cam_to, 128.0f, dir, cam_from );
+				found_spawn = true;
+				break;
+			}
+		}
+		if ( !found_spawn )
+		{
+			cam_from[0] = center[0] - 0.35f * ( bmax[0] - bmin[0] );
+			cam_from[1] = center[1] + 0.15f * ( bmax[1] - bmin[1] );
+			cam_from[2] = center[2] - 0.35f * ( bmax[2] - bmin[2] );
+			Vec3dCopy( cam_to, center );
+		}
+	}
+
+	Vec3dCopy( cameraorigin, cam_from );
+	Vec3dCopy( cameralookat, cam_to );
+	cameraview->setZoom( opts.cam_zoom );
+	cameraview->setCamera( cam_from, cam_to );
+
+	// Mark everything visible & dirty so 2D + 3D views draw the complete level
+	setViewBounds();
+	for ( brush_t *b = wwm_i->getFirstBrush(); b; b = b->next )
+		b->select |= ( SELECT_VISIBLE | SELECT_UPDATE );
+	for ( arche_t *a = wwm_i->getFirstArche(); a; a = a->next )
+		a->select |= ( SELECT_VISIBLE | SELECT_UPDATE );
+	for ( CSurface *cs = wwm_i->getFirstCSurface(); cs; cs = cs->getNext() )
+		cs->setSelect( cs->getSelect() | SELECT_VISIBLE | SELECT_UPDATE );
+	for ( CPoly *cp = wwm_i->getFirstCPoly(); cp; cp = cp->getNext() )
+		cp->setSelect( cp->getSelect() | SELECT_VISIBLE | SELECT_UPDATE );
+
+	xzview->drawSelf();
+	yview->drawSelf();
+	cameraview->drawSelf();
+	updateViews();
+	flushPaintThread();
+	drawSelf();
+
+	QPixmap pm_cam_wire;
+	if ( cameraview->getScreenPixmap() )
+		pm_cam_wire = *cameraview->getScreenPixmap();
+
+	if ( !opts.cam_wire )
+	{
+		cameraview->render();
+	}
+
+	bool ok = true;
+	const QPixmap *pm_xz  = xzview->getScreenPixmap();
+	const QPixmap *pm_y   = yview->getScreenPixmap();
+	const QPixmap *pm_cam = cameraview->getScreenPixmap();
+
+	if ( !opts.out_xz.isEmpty() )
+	{
+		if ( !pm_xz || !pm_xz->save( opts.out_xz, "PNG" ) )
+		{
+			fprintf( stderr, "Error: failed to save XZ snapshot to '%s'\n", opts.out_xz.toLocal8Bit().constData() );
+			ok = false;
+		}
+		else
+		{
+			printf( "Saved XZ snapshot: %s (%dx%d)\n", opts.out_xz.toLocal8Bit().constData(), pm_xz->width(), pm_xz->height() );
+		}
+	}
+	if ( !opts.out_y.isEmpty() )
+	{
+		if ( !pm_y || !pm_y->save( opts.out_y, "PNG" ) )
+		{
+			fprintf( stderr, "Error: failed to save Y snapshot to '%s'\n", opts.out_y.toLocal8Bit().constData() );
+			ok = false;
+		}
+		else
+		{
+			printf( "Saved Y snapshot: %s (%dx%d)\n", opts.out_y.toLocal8Bit().constData(), pm_y->width(), pm_y->height() );
+		}
+	}
+	if ( !opts.out_cam.isEmpty() )
+	{
+		if ( !pm_cam || !pm_cam->save( opts.out_cam, "PNG" ) )
+		{
+			fprintf( stderr, "Error: failed to save Camera snapshot to '%s'\n", opts.out_cam.toLocal8Bit().constData() );
+			ok = false;
+		}
+		else
+		{
+			printf( "Saved Camera snapshot: %s (%dx%d)\n", opts.out_cam.toLocal8Bit().constData(), pm_cam->width(), pm_cam->height() );
+		}
+	}
+
+	if ( !opts.out_composite.isEmpty() && pm_xz && pm_y && pm_cam )
+	{
+		const int hdr = 22;
+		const int pad = 4;
+		int comp_w = vw * 2 + pad * 3;
+		int comp_h = vh * 2 + hdr * 2 + pad * 3;
+		QImage comp( comp_w, comp_h, QImage::Format_RGB32 );
+		comp.fill( QColor( 40, 40, 44 ) );
+
+		QPainter p( &comp );
+		QFont f = QApplication::font();
+		f.setPointSize( 9 );
+		f.setBold( true );
+		p.setFont( f );
+
+		auto drawPanel = [&]( int x, int y, int w, int h, const QString &title, const QPixmap &pm ) {
+			p.fillRect( x, y, w, hdr, QColor( 58, 62, 70 ) );
+			p.setPen( Qt::white );
+			p.drawText( x + 6, y, w - 12, hdr, Qt::AlignVCenter | Qt::AlignLeft, title );
+			p.drawPixmap( x, y + hdr, w, h, pm );
+			p.setPen( QColor( 90, 95, 105 ) );
+			p.drawRect( x, y, w - 1, h + hdr - 1 );
+		};
+
+		QString xz_title = QString::asprintf( "XZ Top-Down  (center %.0f, %.0f  zoom %.3f)", center[0], center[2], zoom );
+		QString y_title  = QString::asprintf( "XY Elevation (center %.0f, %.0f  zoom %.3f)", center[0], center[1], zoom );
+		QString cam_title = QString::asprintf( "3D Camera %s (%.0f,%.0f,%.0f -> %.0f,%.0f,%.0f)",
+			opts.cam_wire ? "Wireframe" : "Textured",
+			cam_from[0], cam_from[1], cam_from[2],
+			cam_to[0], cam_to[1], cam_to[2] );
+		QString wire_title = QString::asprintf( "3D Camera Wireframe (zoom %.1f)", opts.cam_zoom );
+
+		drawPanel( pad, pad, vw, vh, xz_title, *pm_xz );
+		drawPanel( pad, pad * 2 + hdr + vh, vw, vh, y_title, *pm_y );
+		drawPanel( pad * 2 + vw, pad, vw, vh, cam_title, *pm_cam );
+		drawPanel( pad * 2 + vw, pad * 2 + hdr + vh, vw, vh, wire_title, pm_cam_wire );
+
+		p.end();
+
+		if ( !comp.save( opts.out_composite, "PNG" ) )
+		{
+			fprintf( stderr, "Error: failed to save composite snapshot to '%s'\n", opts.out_composite.toLocal8Bit().constData() );
+			ok = false;
+		}
+		else
+		{
+			printf( "Saved composite snapshot: %s (%dx%d)\n", opts.out_composite.toLocal8Bit().constData(), comp.width(), comp.height() );
+		}
+	}
+
+	return ok;
+}
+
 void Wired::layoutChanged( void )
 {
 
@@ -1039,7 +1438,8 @@ void Wired::loadConfig()
 	} else
 	{
 		resize( 1024, 768 );
-		WOSMessage( "no Wired configuration in CDB.\nusing defaults." );
+		if ( !headless_mode )
+			WOSMessage( "no Wired configuration in CDB.\nusing defaults." );
 	}
 }
 	
@@ -5393,6 +5793,20 @@ void Wired::guiFileOpenSlot()
 		QByteArray ba = qstr_wirename.toLocal8Bit();
 		loadWire( ba.constData() );
 	}
+}
+
+void Wired::guiFileReloadSlot()
+{
+	if ( !wirename[0] )
+	{
+		printComment( "No project loaded to reload." );
+		return;
+	}
+	char reload_path[256];
+	strncpy( reload_path, wirename, sizeof( reload_path ) - 1 );
+	reload_path[sizeof( reload_path ) - 1] = '\0';
+	loadWire( reload_path );
+	printComment( "Reloaded project from disk." );
 }
 
 void Wired::guiFileSaveSlot()
