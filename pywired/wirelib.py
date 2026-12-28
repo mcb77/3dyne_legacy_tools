@@ -819,6 +819,33 @@ class WireProject:
             pairs.append(("CLSREF", "switch", switch_ref))
         return self.add_archetype("door", origin, pairs)
 
+    def add_monster(
+        self,
+        origin: Vec3,
+        style: str = "trooper",
+        direction: Vec3 = (0.0, 0.0, 1.0),
+        ambush: bool = False,
+    ) -> Archetype:
+        """Add a placed Doom/Quake enemy monster spawn.
+
+        Supported styles:
+          - 'trooper':   Armored guard with shotgun (85 HP)
+          - 'berserker': Fast crimson psycho with chainsaw (125 HP)
+          - 'heavy':     Hulking rocket juggernaut (240 HP)
+          - 'imp':       Hovering horned hell-fiend firing fireballs (110 HP)
+
+        Note: Grounded monsters have rel_min.y = -64 (use floor_y + 72);
+        flying 'imp' uses origin as its hover center.
+        """
+        d = _v_norm(direction)
+        pairs: List[Tuple[str, str, str]] = [
+            ("STRING", "style", style),
+            ("VEC3D", "dir", f"{d[0]:.3f} {d[1]:.3f} {d[2]:.3f}"),
+        ]
+        if ambush:
+            pairs.append(("INT", "ambush", "1"))
+        return self.add_archetype("monster", origin, pairs)
+
     def add_light(
         self,
         origin: Vec3,

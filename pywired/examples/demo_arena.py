@@ -158,6 +158,17 @@ def build_demo_arena() -> WireProject:
         key="yellow",
     )
 
+    # Placed Doom/Quake enemy monsters (guarding until sight/gunshot, permanent death!)
+    # Two Troopers flanking the northern pillars of the main hall
+    proj.add_monster((-192, 72, 288), style="trooper", direction=(0, 0, -1))
+    proj.add_monster((192, 72, 288), style="trooper", direction=(0, 0, -1))
+    # Crimson Chainsaw Berserker guarding the east flank
+    proj.add_monster((288, 72, 96), style="berserker", direction=(-1, 0, -0.3))
+    # Hovering Horned Hell-Imp floating over the central lava pit!
+    proj.add_monster((0, 144, 96), style="imp", direction=(0, 0, -1))
+    # Hulking Rocket Heavy ambushing inside the locked Yellow Keycard Quad Shrine!
+    proj.add_monster((0, 72, 752), style="heavy", direction=(0, 0, -1), ambush=True)
+
     return proj
 
 
