@@ -1161,6 +1161,8 @@ bool Wired::renderSnapshot( const WiredSnapshotOptions &opts )
 					cam_from[1] += 32.0f;
 				vec3d_t dir = { 0, 0, 1 };
 				kvpair_t *dp = AT_GetPair( a, "direction" );
+				if ( !dp )
+					dp = AT_GetPair( a, "dir" );
 				if ( dp )
 				{
 					AT_CastValueToVec3d( dir, dp->value );

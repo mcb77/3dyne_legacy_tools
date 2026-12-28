@@ -63,6 +63,13 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_compile(args: argparse.Namespace) -> int:
+    proj = WireProject.load(args.wire)
+    out = proj.compile(install_world_dir=args.install)
+    print(f"Compiled successfully -> {out}")
+    return 0
+
+
 def cmd_textures(args: argparse.Namespace) -> int:
     art = Path(args.artwork) if args.artwork else default_artwork_dir()
     cat = TextureCatalog(art)
@@ -106,6 +113,11 @@ def main(argv: list[str] | None = None) -> int:
     p_snap.add_argument("--zoom", type=float, default=None)
     p_snap.add_argument("--grid", type=int, default=64)
     p_snap.set_defaults(func=cmd_snapshot)
+
+    p_cmp = sub.add_parser("compile", help="Run process3 pipeline and optionally install into dd1/world/<name>.d")
+    p_cmp.add_argument("wire")
+    p_cmp.add_argument("--install", default=None, help="Target world dir (e.g. run/dd1/world/demo_arena.d)")
+    p_cmp.set_defaults(func=cmd_compile)
 
     p_tex = sub.add_parser("textures", help="List available textures from 3dyne_legacy_artwork")
     p_tex.add_argument("--artwork", default=None)

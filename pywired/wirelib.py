@@ -723,9 +723,9 @@ class WireProject:
     def add_player_start(self, origin: Vec3, direction: Vec3 = (0.0, 0.0, 1.0)) -> Archetype:
         d = _v_norm(direction)
         return self.add_archetype(
-            "pos_player_start",
+            "pos_player",
             origin,
-            [("VEC3D", "direction", f"{d[0]:.3f} {d[1]:.3f} {d[2]:.3f}")],
+            [("VEC3D", "dir", f"{d[0]:.3f} {d[1]:.3f} {d[2]:.3f}")],
         )
 
     def add_light(
@@ -1199,3 +1199,63 @@ class WireProject:
         if res.returncode != 0:
             raise RuntimeError(f"wired --snapshot failed (exit {res.returncode}):\n{res.stdout}\n{res.stderr}")
         return out
+
+    def compile(
+        self,
+        *,
+        install_world_dir: Optional[str | Path] = None,
+        tools_bin_dir: Optional[str | Path] = None,
+        cdb_path: Optional[str | Path] = None,
+        process3_script: Optional[str | Path] = None,
+    ) -> Path:
+        """Run the full process3 BSP/portal/PVS/lightmap/tjfix pipeline and optionally install into run/dd1/world/<name>.d."""
+        if not self.wire_path or not self.prodir:
+            raise RuntimeError("Project must be saved before calling compile()")
+
+        prodir = (self.wire_path.parent / self.prodir).resolve()
+        ws = _default_workspace_root()
+        tbin = Path(tools_bin_dir) if tools_bin_dir else (ws / "build" / "tools" / "bin")
+        cdb = Path(cdb_path) if cdb_path else default_cdb_path()
+        p3 = Path(process3_script) if process3_script else (ws / "3dyne_legacy_tools" / "process3" / "_process3")
+
+        env = os.environ.copy()
+        env["PATH"] = f"{tbin}:{env.get('PATH', '')}"
+        env["LC_NUMERIC"] = "C"
+        if cdb.is_file():
+            env["GSCONF_CDB"] = str(cdb)
+
+        res = subprocess.run(["bash", str(p3)], cwd=str(prodir), env=env, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RuntimeError(f"_process3 failed (exit {res.returncode}):\n{res.stdout[-4000:]}\n{res.stderr[-2000:]}")
+
+        if install_world_dir is not None:
+            import shutil
+
+            dst = Path(install_world_dir).resolve()
+            fake = dst / "fake"
+            fake.mkdir(parents=True, exist_ok=True)
+            fake_files = [
+                "_tjfix_shape.hobj",
+                "_glmesh_meshtile.bin",
+                "_mapnode.hobj",
+                "_plane.hobj",
+                "_pvsout_visleaf.hobj",
+                "_texdef.hobj",
+                "_texture.hobj",
+                "_blockmap_bspbrush.hobj",
+                "_lightmap.hobj",
+                "_lightmap.bin",
+                "_light_source.hobj",
+            ]
+            for fn in fake_files:
+                src = prodir / fn
+                if src.is_file():
+                    shutil.copy2(src, fake / fn)
+            for ats_name in ("ats.hobj", "ats.class"):
+                src = prodir / ats_name
+                if src.is_file():
+                    shutil.copy2(src, dst / "ats.hobj")
+                    break
+            return dst
+
+        return prodir

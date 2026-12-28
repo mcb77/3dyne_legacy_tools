@@ -86,7 +86,18 @@ static void * GetKey_balance( const void *obj )
 
 static int KeyCompare_balance( const void *key1, const void *key2 )
 {
-	return memcmp( key1, key2, sizeof( balance_key_t ) );
+	const balance_key_t *k1 = (const balance_key_t *)key1;
+	const balance_key_t *k2 = (const balance_key_t *)key2;
+
+	if ( k1->pl != k2->pl )
+		return ( k1->pl < k2->pl ) ? -1 : 1;
+	if ( k1->x != k2->x )
+		return ( k1->x < k2->x ) ? -1 : 1;
+	if ( k1->y != k2->y )
+		return ( k1->y < k2->y ) ? -1 : 1;
+	if ( k1->patchsize != k2->patchsize )
+		return ( k1->patchsize < k2->patchsize ) ? -1 : 1;
+	return 0;
 }
 
 void Balance_Init( void )
@@ -100,6 +111,7 @@ void Balance_AddWorldPatchScrap( fp_t scrap_area, cplane_t *pl, int x, int y, fp
 	balance_node_t		tmp;
 	balance_node_t		*search;
 
+	memset( &tmp, 0, sizeof( tmp ) );
 	tmp.key.pl = pl;
 	tmp.key.x = x;
 	tmp.key.y = y;
@@ -229,6 +241,7 @@ bool_t Balance_GetWorldPatch( cplane_t *pl, int x, int y, fp_t patchsize, fp_t *
 	balance_node_t		tmp;
 	balance_node_t		*search;
 
+	memset( &tmp, 0, sizeof( tmp ) );
 	tmp.key.pl = pl;
 	tmp.key.x = x;
 	tmp.key.y = y;
