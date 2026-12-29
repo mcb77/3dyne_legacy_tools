@@ -55,23 +55,44 @@ def build_demo_arena() -> WireProject:
     # Liquid lava volume inside the pit
     proj.add_box((-128, -64, -128), (128, -16, 128), tex=LAVA, contents=BRUSH_LIQUID)
 
-    # Two narrow bridges crossing the lava pit
-    proj.add_box((-128, -12, -32), (128, 0, 32), tex=WALL_TRIM, face_tex={"+y": FLOOR})
+    # Graceful curved arch bridge crossing the lava pit (walkable csurf + underside + cface side cheeks)
+    proj.add_curved_bridge(
+        (-132, 0, 0),
+        (132, 0, 0),
+        width=76,
+        arch_height=24,
+        tex=FLOOR,
+        underside_tex=WALL_TRIM,
+        side_tex=WALL_TRIM,
+        thickness=10.0,
+    )
 
     # Raised south balcony (Y = 96, Z in [-384, -224])
     proj.add_box((-384, 0, -384), (384, 96, -224), tex=WALL_TRIM, face_tex={"+y": FLOOR})
     # Stairs on the west side up to the balcony
     proj.add_stairs((-384, 0, -224), (-256, 96, -96), steps=6, rise_dir="-z", tex=STAIR)
-    # Ramp on the east side up to the balcony
-    proj.add_wedge((256, 0, -224), (384, 96, -64), rise_dir="-z", tex=WALL_TRIM, slope_tex=STAIR)
+    # Smooth concave curved ramp on the east side up to the balcony (solid cface side cheeks to floor)
+    proj.add_curved_bridge(
+        (320, 0, -48),
+        (320, 96, -224),
+        width=128,
+        arch_height=-12,
+        tex=STAIR,
+        side_tex=WALL_TRIM,
+        solid_to_y=0.0,
+    )
 
-    # Four octagonal pillars framing the central pit
+    # Four smooth circular curved pillars (4x 90-degree Bezier patches each) framing the central pit
     for px in (-192, 192):
         for pz in (-192, 192):
-            proj.add_cylinder(px, pz, radius=28, y_min=0, y_max=288, sides=8, tex=PILLAR, angle_offset_deg=22.5)
+            proj.add_curved_pillar(px, pz, radius=28, y_min=24, y_max=264, tex=PILLAR, shadow_core=True)
             # Pedestal & capital trim
             proj.add_box((px - 36, 0, pz - 36), (px + 36, 24, pz + 36), tex=WALL_TRIM)
             proj.add_box((px - 36, 264, pz - 36), (px + 36, 288, pz + 36), tex=WALL_TRIM)
+
+    # Two waving SurfaceDeform banners flanking the north corridor archway
+    proj.add_banner((-144, 176, 376), width=56, height=96, axis="z", tex="flags/fake_z")
+    proj.add_banner((144, 176, 376), width=56, height=96, axis="z", tex="flags/fake_z")
 
     # Ceiling cross-beams with recessed light fixtures
     for bz in (-192, 0, 192):
@@ -101,6 +122,21 @@ def build_demo_arena() -> WireProject:
         trim_tex=WALL_TRIM,
         openings=[Opening("-z", -96, 0, 96, 160)],
     )
+    # Curved barrel-vault arch lining the north corridor (between the two sliding doors) with cface spandrels
+    proj.add_arch_soffit(
+        (0, 112, 448),
+        span=192,
+        rise=48,
+        depth=68,
+        axis="z",
+        tex=WALL_TRIM,
+        cap_ends=True,
+        cap_tex=WALL_TRIM,
+    )
+
+    # Dramatic curved barrel-vault ceiling spanning the north Quad Damage shrine
+    proj.add_arch_soffit((0, 144, 672), span=512, rise=80, depth=316, axis="z", tex=CEIL)
+
     # Pedestal in the north shrine room
     proj.add_cylinder(0, 672, radius=48, y_min=0, y_max=32, sides=8, tex=STAIR)
 
@@ -119,8 +155,8 @@ def build_demo_arena() -> WireProject:
     # Powerups & Pickups showcase (origins placed ~28-36 units above floor/pedestal)
     # Hero Quad Damage hovering above the north shrine pedestal!
     proj.add_item((0, 68, 672), style="quad")
-    # Megahealth hovering over the center of the lava-pit bridge!
-    proj.add_item((0, 34, 0), style="megahealth")
+    # Megahealth hovering over the crest of the curved lava-pit arch bridge!
+    proj.add_item((0, 58, 0), style="megahealth")
     # Green Combat Armor on the raised south balcony (right in front of player spawn)
     proj.add_item((-128, 130, -304), style="armor")
     # Medkits flanking the main arena floor

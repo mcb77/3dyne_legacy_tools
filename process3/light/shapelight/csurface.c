@@ -440,6 +440,10 @@ void ApproxLightmapSizeOfBSurface( surface_ctrl_t *ctrl, int *width, int *height
 
 	*width = (int)ceil(umax/16.0)+1;
 	*height = (int)ceil(vmax/16.0)+1;
+	if ( *width < 2 ) *width = 2;
+	if ( *height < 2 ) *height = 2;
+	if ( *width > 126 ) *width = 126;
+	if ( *height > 126 ) *height = 126;
 
 //	*width = 16;
 //	*height = 8;
@@ -485,7 +489,9 @@ void BuildBSurfacePatches( bsurface_t *cs )
                         Vec3dFlip( pos, pos );
                         Vec3dCopy( patch->norm, pos );
 
-//			Vec3dMA( patch->trace_origin, 1.0, patch->norm, patch->center );
+                        // Nudge shadow-ray origin slightly off the surface so csurfs flush with
+                        // backing brushes do not self-shadow into solid geometry.
+                        Vec3dMA( patch->trace_origin, 1.5, patch->norm, patch->trace_origin );
 
                         patch->next = cs->patches;
                         cs->patches = patch;

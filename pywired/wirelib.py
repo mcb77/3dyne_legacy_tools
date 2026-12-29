@@ -907,6 +907,468 @@ class WireProject:
         return self.add_archetype("psys", origin, [("STRING", "style", style)])
 
     # ------------------------------------------------------------------
+    # Curved Surface (csurf) builders
+    # ------------------------------------------------------------------
+
+    def add_csurface(
+        self,
+        grid: Sequence[Sequence[Vec3]],
+        tex: str = "default",
+        *,
+        u_texels: Optional[float] = None,
+        v_texels: Optional[float] = None,
+        shift: Vec2 = (0.0, 0.0),
+        scale: Vec2 = (1.0, 1.0),
+        flip: bool = False,
+    ) -> CSurface:
+        """Add a Bezier CSurface from an MxN grid of control points grid[u][v].
+
+        Note on 3dyne lib_bezier + shapelight orientation:
+        EvalBezierSurfaceVec3d evaluates (u, v) transposed relative to SetSurfaceCtrlPoint,
+        so shapelight's lit/front normal (and engine collision front) is +(dP/du x dP/dv).
+        Pass flip=True to reverse the U direction and invert the front normal.
+        """
+        rows = [list(row) for row in grid]
+        if flip:
+            rows.reverse()
+        up = len(rows)
+        vp = len(rows[0]) if up else 0
+        if up < 2 or vp < 2 or any(len(r) != vp for r in rows):
+            raise ValueError("CSurface grid must be a rectangular MxN array with M,N >= 2")
+
+        # Estimate world arc length along U and V for 1:1 texel scaling when omitted
+        if u_texels is None:
+            u_lens = [
+                sum(_v_len(_v_sub(rows[u + 1][v], rows[u][v])) for u in range(up - 1))
+                for v in range(vp)
+            ]
+            u_texels = max(16.0, max(u_lens))
+        if v_texels is None:
+            v_lens = [
+                sum(_v_len(_v_sub(rows[u][v + 1], rows[u][v])) for v in range(vp - 1))
+                for u in range(up)
+            ]
+            v_texels = max(16.0, max(v_lens))
+
+        ctrl_points: Dict[Tuple[int, int], Vec3] = {}
+        for u in range(up):
+            for v in range(vp):
+                p = rows[u][v]
+                ctrl_points[(u, v)] = (float(p[0]), float(p[1]), float(p[2]))
+
+        cs_id = self.alloc_id()
+        cs = CSurface(
+            upointnum=up,
+            vpointnum=vp,
+            ctrl_points=ctrl_points,
+            ident=tex,
+            shift=shift,
+            scale=scale,
+            vecs=((u_texels, 0.0), (u_texels, v_texels), (0.0, v_texels)),
+            id=cs_id,
+            name=f"#{cs_id}",
+        )
+        self.csurfaces.append(cs)
+        return cs
+
+    def add_curved_wall(
+        self,
+        p0: Tuple[float, float],
+        p1: Tuple[float, float],
+        p2: Tuple[float, float],
+        y_min: float,
+        y_max: float,
+        *,
+        tex: str = "default",
+        u_texels: Optional[float] = None,
+        v_texels: Optional[float] = None,
+        shift: Vec2 = (0.0, 0.0),
+        flip: bool = False,
+    ) -> CSurface:
+        """Add a vertical quadratic Bezier wall extruded from y_min to y_max.
+
+        p0, p1, p2 are (x, z) points defining the horizontal Bezier curve.
+        """
+        y_mid = 0.5 * (y_min + y_max)
+        ys = (y_min, y_mid, y_max)
+        xzs = (p0, p1, p2)
+        grid = [[(x, y, z) for y in ys] for (x, z) in xzs]
+        return self.add_csurface(grid, tex=tex, u_texels=u_texels, v_texels=v_texels, shift=shift, flip=flip)
+
+    def add_curved_pillar(
+        self,
+        cx: float,
+        cz: float,
+        radius: float,
+        y_min: float,
+        y_max: float,
+        *,
+        tex: str = "default",
+        u_texels_per_quarter: Optional[float] = None,
+        v_texels: Optional[float] = None,
+        tile_width: Optional[int] = None,
+        shadow_core: bool = True,
+        core_tex: Optional[str] = None,
+    ) -> List[CSurface]:
+        """Add a smooth circular pillar built from 4 C1-continuous 90-degree Bezier patches.
+
+        Automatically snaps the total circumference UV span to an exact integer multiple of
+        the texture's pixel width (detected from artwork TGA or `tile_width`) so the texture
+        wraps seamlessly all 360 degrees around the cylinder with zero seams.
+        Optionally inserts an internal solid core brush so shapelight casts floor shadows.
+        """
+        r = float(radius)
+        # Sweep u clockwise in XZ (+X -> -Z -> -X -> +Z) with v upward (+Y)
+        # so front normal +(dP/du x dP/dv) points radially outward.
+        quarters = [
+            ((cx + r, cz), (cx + r, cz - r), (cx, cz - r)),
+            ((cx, cz - r), (cx - r, cz - r), (cx - r, cz)),
+            ((cx - r, cz), (cx - r, cz + r), (cx, cz + r)),
+            ((cx, cz + r), (cx + r, cz + r), (cx + r, cz)),
+        ]
+        if u_texels_per_quarter is not None:
+            arc_len = float(u_texels_per_quarter)
+        else:
+            tw = tile_width
+            if tw is None:
+                tga_path = default_artwork_dir() / "textures" / f"{tex}.tga"
+                if tga_path.is_file():
+                    hdr = tga_path.read_bytes()[:18]
+                    if len(hdr) >= 14:
+                        w = int.from_bytes(hdr[12:14], "little")
+                        if w > 0:
+                            tw = w
+            circumference = 2.0 * math.pi * r
+            if tw and tw > 0:
+                tiles = max(1, int(round(circumference / float(tw))))
+                circumference = float(tiles * tw)
+            arc_len = 0.25 * circumference
+
+        out: List[CSurface] = []
+        for idx, (p0, p1, p2) in enumerate(quarters):
+            out.append(
+                self.add_curved_wall(
+                    p0, p1, p2, y_min, y_max,
+                    tex=tex,
+                    u_texels=arc_len,
+                    v_texels=v_texels if v_texels is not None else (y_max - y_min),
+                    shift=(idx * arc_len, 0.0),
+                )
+            )
+        if shadow_core and r > 8.0:
+            cr = r * 0.55
+            self.add_box(
+                (cx - cr, y_min + 1.0, cz - cr),
+                (cx + cr, y_max - 1.0, cz + cr),
+                tex=core_tex or tex,
+            )
+        return out
+
+    def add_cpoly(
+        self,
+        edges: Sequence[Tuple[Vec3, Optional[Vec3]]],
+        norm: Vec3,
+        tex: str = "default",
+        *,
+        rotate: float = 0.0,
+        scale: Vec2 = (1.0, 1.0),
+        shift: Vec2 = (0.0, 0.0),
+    ) -> CPoly:
+        """Add a planar curved-edge face (cpoly / cface).
+
+        `edges` is a closed ring of `(start_pt, mid_ctrl_pt)` entries:
+          - If `mid_ctrl_pt` is None, the edge to the next corner is straight (midpoint auto-filled).
+          - Otherwise `start_pt -> mid_ctrl_pt -> next_start_pt` is a quadratic Bezier edge
+            matching csurf tessellation vertex-for-vertex at every r_lod.
+
+        Automatically enforces CW winding viewed from `+norm` as required by Trify_ClipEar.
+        """
+        n = _v_norm(norm)
+        edgenum = len(edges)
+        if edgenum < 3:
+            raise ValueError("CPoly requires at least 3 edges")
+
+        pts: List[Vec3] = []
+        for i in range(edgenum):
+            p0 = tuple(float(c) for c in edges[i][0])
+            p2 = tuple(float(c) for c in edges[(i + 1) % edgenum][0])
+            mid = edges[i][1]
+            if mid is None:
+                p1 = (0.5 * (p0[0] + p2[0]), 0.5 * (p0[1] + p2[1]), 0.5 * (p0[2] + p2[2]))
+            else:
+                p1 = tuple(float(c) for c in mid)
+            pts.append(p0)
+            pts.append(p1)
+
+        # Sample boundary points along quadratic Bezier edges to compute signed area against n
+        sampled: List[Vec3] = []
+        for i in range(0, len(pts), 2):
+            p0 = pts[i]
+            p1 = pts[i + 1]
+            p2 = pts[(i + 2) % len(pts)]
+            sampled.append(p0)
+            # Midpoint of quadratic Bezier at t = 0.5
+            sampled.append((
+                0.25 * p0[0] + 0.5 * p1[0] + 0.25 * p2[0],
+                0.25 * p0[1] + 0.5 * p1[1] + 0.25 * p2[1],
+                0.25 * p0[2] + 0.5 * p1[2] + 0.25 * p2[2],
+            ))
+        ref = sampled[0]
+        area2 = 0.0
+        for i in range(1, len(sampled) - 1):
+            e1 = _v_sub(sampled[i], ref)
+            e2 = _v_sub(sampled[i + 1], ref)
+            area2 += _v_dot(n, _v_cross(e1, e2))
+
+        # Trify_ClipEar requires CCW viewed from +n (signed area > 0)
+        if area2 < 0.0:
+            # Reverse ring while keeping even indices as corners and odd indices as edge midpoints
+            rev_pts: List[Vec3] = []
+            for i in range(edgenum):
+                # Walk backwards from corner 0 -> corner N-1 -> ...
+                c_idx = (edgenum - i) % edgenum
+                prev_c_idx = (c_idx - 1) % edgenum
+                rev_pts.append(pts[c_idx * 2])
+                rev_pts.append(pts[prev_c_idx * 2 + 1])
+            pts = rev_pts
+
+        dist = _v_dot(n, pts[0])
+        mn = [min(p[k] for p in pts) - 1.0 for k in range(3)]
+        mx = [max(p[k] for p in pts) + 1.0 for k in range(3)]
+
+        cp_id = self.alloc_id()
+        node = HObj("cpoly", f"#{cp_id}")
+        node.pairs.append(HPair("int", "edgenum", str(edgenum)))
+        node.pairs.append(HPair("int", "pointnum", str(len(pts))))
+        for i, p in enumerate(pts):
+            node.pairs.append(HPair("vec3d", f"u{i}_v0", f"{p[0]:.6f} {p[1]:.6f} {p[2]:.6f}"))
+        node.pairs.append(HPair("string", "ident", tex))
+        node.pairs.append(HPair("float", "rotate", f"{rotate:.6f}"))
+        node.pairs.append(HPair("vec2d", "scale", f"{scale[0]:.6f} {scale[1]:.6f}"))
+        node.pairs.append(HPair("vec2d", "shift", f"{shift[0]:.6f} {shift[1]:.6f}"))
+        node.pairs.append(HPair("vec3d", "norm", f"{n[0]:.6f} {n[1]:.6f} {n[2]:.6f}"))
+        node.pairs.append(HPair("float", "dist", f"{dist:.6f}"))
+        node.pairs.append(HPair("vec3d", "min", f"{mn[0]:.6f} {mn[1]:.6f} {mn[2]:.6f}"))
+        node.pairs.append(HPair("vec3d", "max", f"{mx[0]:.6f} {mx[1]:.6f} {mx[2]:.6f}"))
+
+        cp = CPoly(raw=node)
+        self.cpolys.append(cp)
+        return cp
+
+    def add_arch_soffit(
+        self,
+        center: Vec3,
+        span: float,
+        rise: float,
+        depth: float,
+        *,
+        axis: str = "z",
+        tex: str = "default",
+        cap_ends: bool = False,
+        cap_tex: Optional[str] = None,
+        flip: bool = False,
+    ) -> List[CSurface]:
+        """Add a 180-degree semicircular arch soffit (two C1-continuous 90-degree Bezier patches).
+
+        center is (cx, spring_y, cz): the center at the arch springing line.
+        The arch curves upward by `rise` above spring_y across total horizontal `span`,
+        and extends `depth` along `axis` ('z' or 'x'). Front normal points inward/downward.
+        If `cap_ends=True`, also adds matching curved-edge `cpoly` spandrel faces closing
+        the front and back arch corners up to `(spring_y + rise)`.
+        """
+        cx, cy, cz = float(center[0]), float(center[1]), float(center[2])
+        rx = 0.5 * float(span)
+        hd = 0.5 * float(depth)
+        rise = float(rise)
+        arc_len = 0.5 * math.pi * 0.5 * (rx + rise)
+
+        out: List[CSurface] = []
+        if axis == "z":
+            zs = (cz - hd, cz, cz + hd)
+            # Sweep u left-to-right (-X -> top -> +X) with v along +Z so +(du x dv) points inward/downward
+            arcs = [
+                ((cx - rx, cy), (cx - rx, cy + rise), (cx, cy + rise)),
+                ((cx, cy + rise), (cx + rx, cy + rise), (cx + rx, cy)),
+            ]
+            for a0, a1, a2 in arcs:
+                grid = [[(x, y, z) for z in zs] for (x, y) in (a0, a1, a2)]
+                out.append(self.add_csurface(grid, tex=tex, u_texels=arc_len, v_texels=depth, flip=flip))
+            if cap_ends:
+                ctex = cap_tex or tex
+                for z_end, nz in ((cz - hd, -1.0), (cz + hd, 1.0)):
+                    # Left spandrel: (cx-rx, cy) --arc--> (cx, cy+rise) --straight--> (cx-rx, cy+rise)
+                    self.add_cpoly(
+                        [
+                            ((cx - rx, cy, z_end), (cx - rx, cy + rise, z_end)),
+                            ((cx, cy + rise, z_end), None),
+                            ((cx - rx, cy + rise, z_end), None),
+                        ],
+                        norm=(0.0, 0.0, nz),
+                        tex=ctex,
+                    )
+                    # Right spandrel: (cx, cy+rise) --arc--> (cx+rx, cy) --straight--> (cx+rx, cy+rise)
+                    self.add_cpoly(
+                        [
+                            ((cx, cy + rise, z_end), (cx + rx, cy + rise, z_end)),
+                            ((cx + rx, cy, z_end), None),
+                            ((cx + rx, cy + rise, z_end), None),
+                        ],
+                        norm=(0.0, 0.0, nz),
+                        tex=ctex,
+                    )
+        elif axis == "x":
+            xs = (cx - hd, cx, cx + hd)
+            # Sweep u (+Z -> top -> -Z) with v along +X so +(du x dv) points inward/downward
+            arcs = [
+                ((cz + rx, cy), (cz + rx, cy + rise), (cz, cy + rise)),
+                ((cz, cy + rise), (cz - rx, cy + rise), (cz - rx, cy)),
+            ]
+            for a0, a1, a2 in arcs:
+                grid = [[(x, y, z) for x in xs] for (z, y) in (a0, a1, a2)]
+                out.append(self.add_csurface(grid, tex=tex, u_texels=arc_len, v_texels=depth, flip=flip))
+            if cap_ends:
+                ctex = cap_tex or tex
+                for x_end, nx in ((cx - hd, -1.0), (cx + hd, 1.0)):
+                    self.add_cpoly(
+                        [
+                            ((x_end, cy, cz + rx), (x_end, cy + rise, cz + rx)),
+                            ((x_end, cy + rise, cz), None),
+                            ((x_end, cy + rise, cz + rx), None),
+                        ],
+                        norm=(nx, 0.0, 0.0),
+                        tex=ctex,
+                    )
+                    self.add_cpoly(
+                        [
+                            ((x_end, cy + rise, cz), (x_end, cy + rise, cz - rx)),
+                            ((x_end, cy, cz - rx), None),
+                            ((x_end, cy + rise, cz - rx), None),
+                        ],
+                        norm=(nx, 0.0, 0.0),
+                        tex=ctex,
+                    )
+        else:
+            raise ValueError(f"Unsupported arch axis '{axis}' (expected 'x' or 'z')")
+        return out
+
+    def add_curved_bridge(
+        self,
+        start: Vec3,
+        end: Vec3,
+        width: float,
+        arch_height: float,
+        *,
+        tex: str = "default",
+        underside_tex: Optional[str] = None,
+        side_tex: Optional[str] = None,
+        cap_sides: bool = True,
+        solid_to_y: Optional[float] = None,
+        thickness: float = 8.0,
+    ) -> List[CSurface]:
+        """Add a walkable curved arch bridge or solid curved ramp from `start` to `end`.
+
+        The Bezier curve apex rises exactly `arch_height` above the midpoint of start..end
+        (can be negative for a concave curved ramp). Automatically orients the top surface
+        normal upward (+Y) for lighting and walkable collision.
+
+        - If `solid_to_y` is set (e.g. floor Y for a grounded ramp), adds solid curved-edge
+          `cpoly` side cheeks extending from the curved deck straight down to `solid_to_y`.
+        - Otherwise, if `underside_tex` is set, adds a matching curved underside `thickness`
+          units below the deck plus curved-band `cpoly` side cheeks closing both edges.
+        """
+        sx, sy, sz = float(start[0]), float(start[1]), float(start[2])
+        ex, ey, ez = float(end[0]), float(end[1]), float(end[2])
+        dx, dz = ex - sx, ez - sz
+        horiz = math.hypot(dx, dz)
+        if horiz < 1e-3:
+            raise ValueError("Bridge start and end must differ horizontally")
+
+        # Perpendicular vector in XZ so front normal +(du x dv) points +Y (upward):
+        # du = (dx, 0, dz), dv = (dz/h, 0, -dx/h) -> (du x dv).y = dz*dz/h + dx*dx/h = +h > 0
+        px = dz / horiz
+        pz = -dx / horiz
+        hw = 0.5 * float(width)
+
+        # Quadratic Bezier midpoint at t=0.5 is 0.25*p0 + 0.5*p1 + 0.25*p2 -> p1_y = mid_y + 2*arch_height
+        mx = 0.5 * (sx + ex)
+        mz = 0.5 * (sz + ez)
+        my = 0.5 * (sy + ey) + 2.0 * float(arch_height)
+
+        spine = ((sx, sy, sz), (mx, my, mz), (ex, ey, ez))
+        offsets = (-hw, 0.0, hw)
+        top_grid = [
+            [(x + px * off, y, z + pz * off) for off in offsets]
+            for (x, y, z) in spine
+        ]
+
+        out: List[CSurface] = [self.add_csurface(top_grid, tex=tex)]
+        stex = side_tex or underside_tex or tex
+
+        if solid_to_y is not None:
+            by = float(solid_to_y)
+            if cap_sides:
+                for off, sign in ((-hw, -1.0), (hw, 1.0)):
+                    t0 = (sx + px * off, sy, sz + pz * off)
+                    tm = (mx + px * off, my, mz + pz * off)
+                    t2 = (ex + px * off, ey, ez + pz * off)
+                    b2 = (ex + px * off, by, ez + pz * off)
+                    b0 = (sx + px * off, by, sz + pz * off)
+                    edges: List[Tuple[Vec3, Optional[Vec3]]] = [(t0, tm), (t2, None)]
+                    if abs(ey - by) > 0.5:
+                        edges.append((b2, None))
+                    if abs(sy - by) > 0.5:
+                        edges.append((b0, None))
+                    if len(edges) >= 3:
+                        self.add_cpoly(edges, norm=(px * sign, 0.0, pz * sign), tex=stex)
+        elif underside_tex is not None and thickness > 0.0:
+            bot_grid = [
+                [(x + px * off, y - thickness, z + pz * off) for off in offsets]
+                for (x, y, z) in spine
+            ]
+            out.append(self.add_csurface(bot_grid, tex=underside_tex, flip=True))
+            if cap_sides:
+                for off, sign in ((-hw, -1.0), (hw, 1.0)):
+                    t0 = (sx + px * off, sy, sz + pz * off)
+                    tm = (mx + px * off, my, mz + pz * off)
+                    t2 = (ex + px * off, ey, ez + pz * off)
+                    b2 = (ex + px * off, ey - thickness, ez + pz * off)
+                    bm = (mx + px * off, my - thickness, mz + pz * off)
+                    b0 = (sx + px * off, sy - thickness, sz + pz * off)
+                    self.add_cpoly(
+                        [(t0, tm), (t2, None), (b2, bm), (b0, None)],
+                        norm=(px * sign, 0.0, pz * sign),
+                        tex=stex,
+                    )
+        return out
+
+    def add_banner(
+        self,
+        center: Vec3,
+        width: float,
+        height: float,
+        *,
+        axis: str = "z",
+        tex: str = "flags/fake_z",
+        flip: bool = False,
+    ) -> CSurface:
+        """Add a vertical 3x3 curved-surface banner (works with SurfaceDeform multilayers)."""
+        cx, cy, cz = float(center[0]), float(center[1]), float(center[2])
+        hw = 0.5 * float(width)
+        hh = 0.5 * float(height)
+        ys = (cy - hh, cy, cy + hh)
+        if axis == "z":
+            # Sweep u (+X -> -X) with v upward (+Y) so front normal +(du x dv) faces -Z
+            xs = (cx + hw, cx, cx - hw)
+            grid = [[(x, y, cz) for y in ys] for x in xs]
+        elif axis == "x":
+            # Sweep u (-Z -> +Z) with v upward (+Y) so front normal +(du x dv) faces -X
+            zs = (cz - hw, cz, cz + hw)
+            grid = [[(cx, y, z) for y in ys] for z in zs]
+        else:
+            raise ValueError(f"Unsupported banner axis '{axis}' (expected 'x' or 'z')")
+        return self.add_csurface(grid, tex=tex, u_texels=width, v_texels=height, flip=flip)
+
+    # ------------------------------------------------------------------
     # Load / Save
     # ------------------------------------------------------------------
 
