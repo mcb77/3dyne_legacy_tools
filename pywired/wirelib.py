@@ -487,6 +487,115 @@ class WireProject:
         ]
         return self.add_brush(faces, contents=contents)
 
+    def add_meshtile_box(
+        self,
+        bmin: Vec3,
+        bmax: Vec3,
+        tex: str,
+        *,
+        meshtile_faces: Optional[Sequence[str]] = None,
+        tex_scale: Vec2 = (1.0, 1.0),
+        tex_shift: Vec2 = (0.0, 0.0),
+        tex_rotate: float = 0.0,
+    ) -> Brush:
+        """Add a BRUSH_SUBSTRUCT (c5) meshtile brush.
+
+        Only faces listed in `meshtile_faces` (e.g. ('+x',)) receive SURF_SUBSTRUCT (32)
+        so `meshtile1` generates 3D relief geometry solely on visible faces. If omitted,
+        all 6 faces receive SURF_SUBSTRUCT.
+        """
+        x0, y0, z0 = min(bmin[0], bmax[0]), min(bmin[1], bmax[1]), min(bmin[2], bmax[2])
+        x1, y1, z1 = max(bmin[0], bmax[0]), max(bmin[1], bmax[1]), max(bmin[2], bmax[2])
+        if x1 - x0 <= 0 or y1 - y0 <= 0 or z1 - z0 <= 0:
+            raise ValueError(f"Degenerate meshtile box: min={bmin}, max={bmax}")
+
+        mt_set = set(meshtile_faces) if meshtile_faces is not None else {"+x", "-x", "+y", "-y", "+z", "-z"}
+        plane_specs: List[Tuple[str, Vec3, float]] = [
+            ("+x", (1.0, 0.0, 0.0), x1),
+            ("-x", (-1.0, 0.0, 0.0), -x0),
+            ("+y", (0.0, 1.0, 0.0), y1),
+            ("-y", (0.0, -1.0, 0.0), -y0),
+            ("+z", (0.0, 0.0, 1.0), z1),
+            ("-z", (0.0, 0.0, -1.0), -z0),
+        ]
+        faces = [
+            Face(
+                norm=norm,
+                dist=dist,
+                texdef=TexDef(ident=tex, rotate=tex_rotate, scale=tex_scale, shift=tex_shift),
+                contents=(SURF_CLOSE | SURF_TEXTURE | SURF_SUBSTRUCT) if key in mt_set else SURF_DEFAULT,
+            )
+            for key, norm, dist in plane_specs
+        ]
+        return self.add_brush(faces, contents=BRUSH_SUBSTRUCT)
+
+    def add_meshtile_panel(
+        self,
+        wall_face: str,
+        wall_coord: float,
+        u_range: Tuple[float, float],
+        v_range: Tuple[float, float],
+        tex: str,
+        *,
+        depth: float = 8.0,
+        frame_width: float = 4.0,
+        frame_tex: str = "metal/metal11_3",
+        tex_scale: Vec2 = (1.0, 1.0),
+        tex_shift: Optional[Vec2] = None,
+    ) -> Brush:
+        """Mount a framed 3D relief meshtile panel proud of an axial wall.
+
+        `wall_face` is the outward normal into the room: '+x', '-x', '+z', or '-z'.
+        For '+x'/'-x', u_range is Z and v_range is Y.
+        For '+z'/'-z', u_range is X and v_range is Y.
+        When `tex_shift` is None, automatically aligns the tile grid to `(u0, v0)`.
+        Adds perimeter solid trim strips so the recessed relief panel is watertight from all angles.
+        """
+        u0, u1 = min(u_range), max(u_range)
+        v0, v1 = min(v_range), max(v_range)
+        fw = float(frame_width)
+        d = float(depth)
+        sh = tex_shift if tex_shift is not None else (float(u0), float(v0))
+
+        if wall_face == "+x":
+            x0, x1 = wall_coord, wall_coord + d
+            mt = self.add_meshtile_box((x0, v0, u0), (x1, v1, u1), tex, meshtile_faces=("+x",), tex_scale=tex_scale, tex_shift=sh)
+            if fw > 0:
+                self.add_box((x0, v0 - fw, u0 - fw), (x1, v0, u1 + fw), tex=frame_tex)
+                self.add_box((x0, v1, u0 - fw), (x1, v1 + fw, u1 + fw), tex=frame_tex)
+                self.add_box((x0, v0, u0 - fw), (x1, v1, u0), tex=frame_tex)
+                self.add_box((x0, v0, u1), (x1, v1, u1 + fw), tex=frame_tex)
+            return mt
+        elif wall_face == "-x":
+            x0, x1 = wall_coord - d, wall_coord
+            mt = self.add_meshtile_box((x0, v0, u0), (x1, v1, u1), tex, meshtile_faces=("-x",), tex_scale=tex_scale, tex_shift=sh)
+            if fw > 0:
+                self.add_box((x0, v0 - fw, u0 - fw), (x1, v0, u1 + fw), tex=frame_tex)
+                self.add_box((x0, v1, u0 - fw), (x1, v1 + fw, u1 + fw), tex=frame_tex)
+                self.add_box((x0, v0, u0 - fw), (x1, v1, u0), tex=frame_tex)
+                self.add_box((x0, v0, u1), (x1, v1, u1 + fw), tex=frame_tex)
+            return mt
+        elif wall_face == "+z":
+            z0, z1 = wall_coord, wall_coord + d
+            mt = self.add_meshtile_box((u0, v0, z0), (u1, v1, z1), tex, meshtile_faces=("+z",), tex_scale=tex_scale, tex_shift=sh)
+            if fw > 0:
+                self.add_box((u0 - fw, v0 - fw, z0), (u1 + fw, v0, z1), tex=frame_tex)
+                self.add_box((u0 - fw, v1, z0), (u1 + fw, v1 + fw, z1), tex=frame_tex)
+                self.add_box((u0 - fw, v0, z0), (u0, v1, z1), tex=frame_tex)
+                self.add_box((u1, v0, z0), (u1 + fw, v1, z1), tex=frame_tex)
+            return mt
+        elif wall_face == "-z":
+            z0, z1 = wall_coord - d, wall_coord
+            mt = self.add_meshtile_box((u0, v0, z0), (u1, v1, z1), tex, meshtile_faces=("-z",), tex_scale=tex_scale, tex_shift=sh)
+            if fw > 0:
+                self.add_box((u0 - fw, v0 - fw, z0), (u1 + fw, v0, z1), tex=frame_tex)
+                self.add_box((u0 - fw, v1, z0), (u1 + fw, v1 + fw, z1), tex=frame_tex)
+                self.add_box((u0 - fw, v0, z0), (u0, v1, z1), tex=frame_tex)
+                self.add_box((u1, v0, z0), (u1 + fw, v1, z1), tex=frame_tex)
+            return mt
+        else:
+            raise ValueError(f"Unsupported wall_face '{wall_face}' (expected '+x', '-x', '+z', '-z')")
+
     def add_prism(
         self,
         points_xz: Sequence[Vec2],

@@ -125,7 +125,10 @@ echo
 surfmerge -i _brshmrg_bspbrush.hobj
 echo
 
-blockmap -i _surfmerge_bspbrush.hobj -o _blockmap_bspbrush.hobj -td _texdef.hobj -tx _texture.hobj -pl _plane.hobj
+class_new -o _blockmap_in.hobj -type "bspbrushes" -name "bspbrushes0"
+class_copy -odest _blockmap_in.hobj -idest _blockmap_in.hobj -isrc _surfmerge_bspbrush.hobj -dest "bspbrushes0" -src "bspbrushes"
+class_copy -odest _blockmap_in.hobj -idest _blockmap_in.hobj -isrc _bspbrush_c5.hobj -dest "bspbrushes0" -src "bspbrushes0"
+blockmap -i _blockmap_in.hobj -o _blockmap_bspbrush.hobj -td _texdef.hobj -tx _texture.hobj -pl _plane.hobj
 
 echo
 

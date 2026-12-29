@@ -94,6 +94,14 @@ def build_demo_arena() -> WireProject:
     proj.add_banner((-144, 176, 376), width=56, height=96, axis="z", tex="flags/fake_z")
     proj.add_banner((144, 176, 376), width=56, height=96, axis="z", tex="flags/fake_z")
 
+    # 3D relief meshtile wall panels (April 2000 original relief meshes via meshtile1!)
+    # West wall: X-braced pressed-steel bulkhead panels (metal/metal5_1)
+    proj.add_meshtile_panel("+x", -384, (-128, 128), (16, 144), "metal/metal5_1", depth=8.0, frame_tex=WALL_TRIM)
+    # East wall: corrugated horizontal metal slats (metal/metal11_8)
+    proj.add_meshtile_panel("-x", 384, (-64, 192), (16, 144), "metal/metal11_8", depth=8.0, frame_tex=WALL_TRIM)
+    # South balcony back wall: stamped sci-fi armor plates (metal/metal8_3)
+    proj.add_meshtile_panel("+z", -384, (-128, 128), (104, 232), "metal/metal8_3", depth=8.0, frame_tex=WALL_TRIM)
+
     # Ceiling cross-beams with recessed light fixtures
     for bz in (-192, 0, 192):
         proj.add_box((-384, 256, bz - 16), (384, 288, bz + 16), tex=WALL_TRIM)
@@ -136,6 +144,10 @@ def build_demo_arena() -> WireProject:
 
     # Dramatic curved barrel-vault ceiling spanning the north Quad Damage shrine
     proj.add_arch_soffit((0, 144, 672), span=512, rise=80, depth=316, axis="z", tex=CEIL)
+
+    # 3D-mortared brickwork relief panels flanking the Quad Damage shrine
+    proj.add_meshtile_panel("+x", -256, (576, 768), (8, 136), "brick/brick53_1", depth=6.0, frame_tex=WALL_TRIM)
+    proj.add_meshtile_panel("-x", 256, (576, 768), (8, 136), "wall/wall5_2", depth=8.0, frame_tex=WALL_TRIM)
 
     # Pedestal in the north shrine room
     proj.add_cylinder(0, 672, radius=48, y_min=0, y_max=32, sides=8, tex=STAIR)
