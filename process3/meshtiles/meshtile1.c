@@ -588,7 +588,19 @@ hmanager_t * ReadPlaneClass( char *name )
   ==============================
 */
 
-void BuildTriMesh( hobj_t *shape, u_list_t *poly_list )
+static fp_t VertexWeldEpsilon( vec3d_t v, vec3d_t *clip_norms, fp_t *clip_dists, int clip_num )
+{
+	int		e;
+
+	for ( e = 0; e < clip_num; e++ )
+	{
+		if ( fabs( Vec3dDotProduct( v, clip_norms[e] ) - clip_dists[e] ) < 0.55 )
+			return 0.05;
+	}
+	return 0.45;
+}
+
+void BuildTriMesh( hobj_t *shape, u_list_t *poly_list, vec3d_t *clip_norms, fp_t *clip_dists, int clip_num )
 {
 	u_list_iter_t		iter;
 	polygon_t		*p;
@@ -602,9 +614,9 @@ void BuildTriMesh( hobj_t *shape, u_list_t *poly_list )
 	{
 		if ( p->pointnum == 3 )
 		{
-			ids[0] = TriMesh_AddFreeVertex( &trimesh, p->p[0], 0.5 ); 
-			ids[1] = TriMesh_AddFreeVertex( &trimesh, p->p[1], 0.5 ); 
-			ids[2] = TriMesh_AddFreeVertex( &trimesh, p->p[2], 0.5 ); 
+			ids[0] = TriMesh_AddFreeVertex( &trimesh, p->p[0], VertexWeldEpsilon( p->p[0], clip_norms, clip_dists, clip_num ) ); 
+			ids[1] = TriMesh_AddFreeVertex( &trimesh, p->p[1], VertexWeldEpsilon( p->p[1], clip_norms, clip_dists, clip_num ) ); 
+			ids[2] = TriMesh_AddFreeVertex( &trimesh, p->p[2], VertexWeldEpsilon( p->p[2], clip_norms, clip_dists, clip_num ) ); 
 
 			if ( ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2] )
 			{
@@ -631,9 +643,9 @@ void BuildTriMesh( hobj_t *shape, u_list_t *poly_list )
 				Vec3dCopy( tmp->p[1], p->p[j] );
 				Vec3dCopy( tmp->p[2], p->p[j+1] );
 
-				ids[0] = TriMesh_AddFreeVertex( &trimesh, tmp->p[0], 0.5 ); 
-				ids[1] = TriMesh_AddFreeVertex( &trimesh, tmp->p[1], 0.5 ); 
-				ids[2] = TriMesh_AddFreeVertex( &trimesh, tmp->p[2], 0.5 ); 
+				ids[0] = TriMesh_AddFreeVertex( &trimesh, tmp->p[0], VertexWeldEpsilon( tmp->p[0], clip_norms, clip_dists, clip_num ) ); 
+				ids[1] = TriMesh_AddFreeVertex( &trimesh, tmp->p[1], VertexWeldEpsilon( tmp->p[1], clip_norms, clip_dists, clip_num ) ); 
+				ids[2] = TriMesh_AddFreeVertex( &trimesh, tmp->p[2], VertexWeldEpsilon( tmp->p[2], clip_norms, clip_dists, clip_num ) ); 
 
 				if ( ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2] )
 				{
@@ -663,28 +675,553 @@ void BuildTriMesh( hobj_t *shape, u_list_t *poly_list )
 
 /*
   ==============================
+  ClipAndBuildBoundarySkirts
+
+  Clips a tiled relief mesh to the perpendicular edge planes of
+  surf_poly and emits watertight closing skirt polygons back to z = 0
+  along every boundary edge. Also collects interior z = 0 seam vertices
+  so shapetjfix can weld adjacent flat sface polygons cleanly.
+  ==============================
+*/
+#define MAX_BORDER_VERTS	( 2048 )
+#define MAX_POLY_EDGE_PLANES	( 256 )
+#define MAX_WORLD_POLYS		( 16384 )
+
+typedef struct poly_info_s
+{
+	hobj_t		*obj;
+	polygon_t	*poly;
+	vec3d_t		norm;
+	fp_t		dist;
+	vec3d_t		center;
+	vec3d_t		min;
+	vec3d_t		max;
+	bool_t		is_meshtile;
+} poly_info_t;
+
+static poly_info_t	g_world_polys[MAX_WORLD_POLYS];
+static int		g_world_poly_num = 0;
+
+static void InitWorldPolyInfos( hobj_t *poly_root, hmanager_t *plane_hm, hmanager_t *texdef_hm, hmanager_t *texture_hm, hobj_t *meshtile_root )
+{
+	hobj_search_iterator_t	iter;
+	hobj_t			*poly_obj;
+	int			k;
+
+	g_world_poly_num = 0;
+	if ( !poly_root )
+		return;
+
+	InitClassSearchIterator( &iter, poly_root, "polygon" );
+	for ( ; ( poly_obj = SearchGetNextClass( &iter ) ) && g_world_poly_num < MAX_WORLD_POLYS ; )
+	{
+		poly_info_t	*pi = &g_world_polys[g_world_poly_num];
+		hobj_t		*plane;
+
+		if ( !FindHPair( poly_obj, "plane" ) )
+			continue;
+
+		pi->obj = poly_obj;
+		pi->poly = CreatePolygonFromClass( poly_obj );
+		plane = EasyLookupClsref( poly_obj, "plane", plane_hm );
+		EasyFindVec3d( pi->norm, plane, "norm" );
+		EasyFindFloat( &pi->dist, plane, "dist" );
+		PolygonCenter( pi->poly, pi->center );
+
+		Vec3dInitBB( pi->min, pi->max, 999999.9 );
+		for ( k = 0; k < pi->poly->pointnum; k++ )
+			Vec3dAddToBB( pi->min, pi->max, pi->poly->p[k] );
+
+		pi->is_meshtile = false;
+		if ( FindHPair( poly_obj, "texdef" ) )
+		{
+			hobj_t	*td = EasyLookupClsref( poly_obj, "texdef", texdef_hm );
+			hobj_t	*tx = EasyLookupClsref( td, "texture", texture_hm );
+			hpair_t	*id = FindHPair( tx, "ident" );
+			if ( id && FindClass( meshtile_root, id->value ) )
+				pi->is_meshtile = true;
+		}
+
+		g_world_poly_num++;
+	}
+}
+
+static bool_t PointOnPolyPlaneAndInside( vec3d_t pt, poly_info_t *q )
+{
+	int		i, j;
+
+	if ( fabs( Vec3dDotProduct( pt, q->norm ) - q->dist ) > 0.35 )
+		return false;
+
+	if ( pt[0] < q->min[0] - 0.5 || pt[0] > q->max[0] + 0.5 ||
+	     pt[1] < q->min[1] - 0.5 || pt[1] > q->max[1] + 0.5 ||
+	     pt[2] < q->min[2] - 0.5 || pt[2] > q->max[2] + 0.5 )
+		return false;
+
+	for ( i = 0; i < q->poly->pointnum; i++ )
+	{
+		vec3d_t		edge, cross;
+		fp_t		edist, len;
+
+		j = (i + 1 == q->poly->pointnum) ? 0 : (i + 1);
+		Vec3dSub( edge, q->poly->p[j], q->poly->p[i] );
+		Vec3dCrossProduct( cross, edge, q->norm );
+		len = Vec3dLen( cross );
+		if ( len < 1e-4 )
+			continue;
+		Vec3dScale( cross, 1.0 / len, cross );
+		edist = Vec3dDotProduct( cross, q->poly->p[i] );
+		if ( Vec3dDotProduct( cross, q->center ) > edist )
+		{
+			Vec3dFlip( cross, cross );
+			edist = -edist;
+		}
+		if ( Vec3dDotProduct( pt, cross ) > edist + 0.5 )
+			return false;
+	}
+	return true;
+}
+
+/*
+  Returns true if a protruding boundary segment (a0, b0) on edge plane cross_e
+  needs a closing skirt back to z = 0.
+  Skips skirts on:
+   - Concave inside corners (neighbor floor/wall extends across z >= 0 and seals it)
+   - Coplanar meshtile neighbors (seamless continuation across BSP/doorway splits)
+  Emits skirts on:
+   - Convex outside corners (disjoint from neighbor on z <= 0, full 3D silhouette!)
+   - Coplanar flat sface neighbors (caps protruding relief down to flat wall)
+*/
+static bool_t SegmentNeedsProtrudingSkirt( vec3d_t a0, vec3d_t b0, vec3d_t surf_norm, vec3d_t cross_e, hobj_t *self_obj )
+{
+	int		i;
+	vec3d_t		mid;
+
+	Vec3dAdd( mid, a0, b0 );
+	Vec3dScale( mid, 0.5, mid );
+
+	for ( i = 0; i < g_world_poly_num; i++ )
+	{
+		poly_info_t	*q = &g_world_polys[i];
+		fp_t		d;
+
+		if ( q->obj == self_obj )
+			continue;
+
+		if ( !PointOnPolyPlaneAndInside( mid, q ) )
+			continue;
+
+		if ( fabs( Vec3dDotProduct( a0, q->norm ) - q->dist ) > 0.35 ||
+		     fabs( Vec3dDotProduct( b0, q->norm ) - q->dist ) > 0.35 )
+			continue;
+
+		d = Vec3dDotProduct( q->norm, cross_e );
+		if ( d < -0.05 )
+		{
+			// Concave inside corner: neighbor extends into +surf_norm side and seals the relief
+			return false;
+		}
+		if ( fabs( d ) <= 0.05 && Vec3dDotProduct( q->norm, surf_norm ) > 0.95 && q->is_meshtile )
+		{
+			// Coplanar meshtile neighbor across a BSP split: no internal wall
+			return false;
+		}
+	}
+
+	return true;
+}
+
+/*
+  Check if a polygon edge (p0, p1) meets another protruding meshtile polygon
+  at a convex outside corner. If so, returns true and writes the outward
+  bisector miter plane normal (normalize(q->norm - surf_norm)) into out_miter_norm.
+*/
+static bool_t FindConvexMeshtileMiter( vec3d_t p0, vec3d_t p1, vec3d_t surf_norm, vec3d_t cross_e, hobj_t *self_obj, vec3d_t out_miter_norm )
+{
+	int		i;
+	vec3d_t		mid;
+
+	Vec3dAdd( mid, p0, p1 );
+	Vec3dScale( mid, 0.5, mid );
+
+	for ( i = 0; i < g_world_poly_num; i++ )
+	{
+		poly_info_t	*q = &g_world_polys[i];
+		fp_t		d, len;
+		vec3d_t		m;
+
+		if ( q->obj == self_obj || !q->is_meshtile )
+			continue;
+
+		if ( !PointOnPolyPlaneAndInside( mid, q ) )
+			continue;
+
+		if ( fabs( Vec3dDotProduct( p0, q->norm ) - q->dist ) > 0.35 ||
+		     fabs( Vec3dDotProduct( p1, q->norm ) - q->dist ) > 0.35 )
+			continue;
+
+		d = Vec3dDotProduct( q->norm, cross_e );
+		if ( d > 0.05 )
+		{
+			Vec3dSub( m, q->norm, surf_norm );
+			len = Vec3dLen( m );
+			if ( len > 1e-4 )
+			{
+				Vec3dScale( out_miter_norm, 1.0 / len, m );
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+static polygon_t * ExpandPolygonForMiter( polygon_t *in, vec3d_t norm, fp_t margin )
+{
+	polygon_t	*out;
+	vec3d_t		center;
+	int		i;
+
+	out = CopyPolygon( in );
+	PolygonCenter( in, center );
+
+	for ( i = 0; i < out->pointnum; i++ )
+	{
+		vec3d_t		dir;
+		fp_t		len;
+
+		Vec3dSub( dir, out->p[i], center );
+		Vec3dMA( dir, -Vec3dDotProduct( dir, norm ), norm, dir );
+		len = Vec3dLen( dir );
+		if ( len > 1e-4 )
+		{
+			Vec3dScale( dir, margin / len, dir );
+			Vec3dAdd( out->p[i], out->p[i], dir );
+		}
+	}
+	return out;
+}
+
+static void AddUniqueBorderVert( vec3d_t v, polygon_t *surf_poly, vec3d_t *border_verts, int *border_num, int max_border )
+{
+	int		i;
+	vec3d_t		d;
+
+	if ( *border_num >= max_border )
+		return;
+
+	// Skip original surf_poly corners (already present in polygon class)
+	for ( i = 0; i < surf_poly->pointnum; i++ )
+	{
+		Vec3dSub( d, v, surf_poly->p[i] );
+		if ( Vec3dLen( d ) < 0.15 )
+			return;
+	}
+
+	// Skip duplicates
+	for ( i = 0; i < *border_num; i++ )
+	{
+		Vec3dSub( d, v, border_verts[i] );
+		if ( Vec3dLen( d ) < 0.15 )
+			return;
+	}
+
+	Vec3dCopy( border_verts[*border_num], v );
+	(*border_num)++;
+}
+
+static bool_t CalcPolygonNormal( polygon_t *p, vec3d_t out_norm )
+{
+	int		k;
+	vec3d_t		e1, e2, c, sum;
+	fp_t		len;
+
+	Vec3dInit( sum, 0.0, 0.0, 0.0 );
+	for ( k = 1; k < p->pointnum - 1; k++ )
+	{
+		Vec3dSub( e1, p->p[k], p->p[0] );
+		Vec3dSub( e2, p->p[k+1], p->p[0] );
+		Vec3dCrossProduct( c, e1, e2 );
+		Vec3dAdd( sum, sum, c );
+	}
+	len = Vec3dLen( sum );
+	if ( len < 1e-5 )
+		return false;
+	Vec3dScale( out_norm, 1.0 / len, sum );
+	return true;
+}
+
+static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_poly, hobj_t *surf_poly_obj, vec3d_t norm, fp_t dist, bool_t is_protruding, vec3d_t *border_verts, int *border_num, int max_border, vec3d_t *out_clip_norms, fp_t *out_clip_dists, int *out_clip_num )
+{
+	int		i, j, k, e, num_edges;
+	vec3d_t		poly_center;
+	vec3d_t		edge_norms[MAX_POLY_EDGE_PLANES];
+	vec3d_t		edge_perp_norms[MAX_POLY_EDGE_PLANES];
+	vec3d_t		edge_dirs[MAX_POLY_EDGE_PLANES];
+	fp_t		edge_dists[MAX_POLY_EDGE_PLANES];
+	int		edge_p0[MAX_POLY_EDGE_PLANES];
+	int		edge_p1[MAX_POLY_EDGE_PLANES];
+
+	u_list_iter_t	iter;
+	polygon_t	*p;
+	u_list_t	skirt_list;
+	int		num_skirts = 0;
+	int		num_skipped_concave = 0;
+	int		num_mitered = 0;
+
+	*border_num = 0;
+	PolygonCenter( surf_poly, poly_center );
+
+	// 1. Build outward clip planes (45-deg miter for convex meshtile-to-meshtile corners,
+	//    perpendicular plane otherwise) and clip poly_list.
+	num_edges = 0;
+	for ( i = 0; i < surf_poly->pointnum && num_edges < MAX_POLY_EDGE_PLANES; i++ )
+	{
+		vec3d_t		edge, cross, clip_norm;
+		fp_t		edist, len, elen;
+
+		j = (i + 1 == surf_poly->pointnum) ? 0 : (i + 1);
+		Vec3dSub( edge, surf_poly->p[j], surf_poly->p[i] );
+		elen = Vec3dLen( edge );
+		if ( elen < 1e-4 )
+			continue;
+
+		Vec3dCrossProduct( cross, edge, norm );
+		len = Vec3dLen( cross );
+		if ( len < 1e-4 )
+			continue;
+
+		Vec3dScale( cross, 1.0 / len, cross );
+		edist = Vec3dDotProduct( cross, surf_poly->p[i] );
+
+		// Ensure perpendicular cross points outward (poly_center is strictly on back side)
+		if ( Vec3dDotProduct( cross, poly_center ) > edist )
+		{
+			Vec3dFlip( cross, cross );
+		}
+
+		if ( is_protruding && FindConvexMeshtileMiter( surf_poly->p[i], surf_poly->p[j], norm, cross, surf_poly_obj, clip_norm ) )
+		{
+			edist = Vec3dDotProduct( clip_norm, surf_poly->p[i] );
+			if ( Vec3dDotProduct( clip_norm, poly_center ) > edist )
+			{
+				Vec3dFlip( clip_norm, clip_norm );
+				edist = -edist;
+			}
+			num_mitered++;
+		}
+		else
+		{
+			Vec3dCopy( clip_norm, cross );
+			edist = Vec3dDotProduct( clip_norm, surf_poly->p[i] );
+		}
+
+		Vec3dCopy( edge_norms[num_edges], clip_norm );
+		Vec3dCopy( edge_perp_norms[num_edges], cross );
+		Vec3dScale( edge_dirs[num_edges], 1.0 / elen, edge );
+		edge_dists[num_edges] = edist;
+		edge_p0[num_edges] = i;
+		edge_p1[num_edges] = j;
+		num_edges++;
+
+		ClipPolygonList( poly_list, clip_norm, edist );
+	}
+
+	// 2. Drop any raw tile vertical wall lying completely on a boundary edge plane
+	//    so the skirt generator builds clean, non-overlapping closing walls.
+	U_ListIterInit( &iter, poly_list );
+	for ( ; ( p = U_ListIterNext( &iter ) ) ; )
+	{
+		bool_t		on_boundary = false;
+
+		for ( e = 0; e < num_edges; e++ )
+		{
+			bool_t		all_on = true;
+			for ( k = 0; k < p->pointnum; k++ )
+			{
+				if ( fabs( Vec3dDotProduct( p->p[k], edge_norms[e] ) - edge_dists[e] ) > 0.05 )
+				{
+					all_on = false;
+					break;
+				}
+			}
+			if ( all_on )
+			{
+				on_boundary = true;
+				break;
+			}
+		}
+
+		if ( on_boundary )
+		{
+			U_ListIterRemoveGoPrev( &iter );
+			FreePolygon( p );
+		}
+	}
+
+	// 3. Emit closing skirts from every non-vertical tile polygon's boundary edges back to z = 0
+	U_InitList( &skirt_list );
+	U_ListIterInit( &iter, poly_list );
+	for ( ; ( p = U_ListIterNext( &iter ) ) ; )
+	{
+		vec3d_t		p_norm;
+
+		if ( !CalcPolygonNormal( p, p_norm ) )
+			continue;
+
+		// Skip interior vertical step walls; heightfield top/sloped faces cover every boundary span uniquely
+		if ( fabs( Vec3dDotProduct( p_norm, norm ) ) <= 0.05 )
+			continue;
+
+		for ( k = 0; k < p->pointnum; k++ )
+		{
+			int		kn = (k + 1 == p->pointnum) ? 0 : (k + 1);
+			vec3d_t		a, b;
+
+			Vec3dCopy( a, p->p[k] );
+			Vec3dCopy( b, p->p[kn] );
+
+			for ( e = 0; e < num_edges; e++ )
+			{
+				fp_t		da, db;
+				vec3d_t		a0, b0, seg, d0, d1;
+				polygon_t	*sk;
+				vec3d_t		sk_norm, want_norm;
+
+				if ( fabs( Vec3dDotProduct( a, edge_norms[e] ) - edge_dists[e] ) > 0.2 ||
+				     fabs( Vec3dDotProduct( b, edge_norms[e] ) - edge_dists[e] ) > 0.2 )
+					continue;
+
+				da = Vec3dDotProduct( a, norm ) - dist;
+				db = Vec3dDotProduct( b, norm ) - dist;
+
+				// Project a, b orthogonally onto the z=0 edge line (works identically for perpendicular and miter planes!)
+				{
+					vec3d_t		rel;
+					Vec3dSub( rel, a, surf_poly->p[edge_p0[e]] );
+					Vec3dMA( a0, Vec3dDotProduct( rel, edge_dirs[e] ), edge_dirs[e], surf_poly->p[edge_p0[e]] );
+					Vec3dSub( rel, b, surf_poly->p[edge_p0[e]] );
+					Vec3dMA( b0, Vec3dDotProduct( rel, edge_dirs[e] ), edge_dirs[e], surf_poly->p[edge_p0[e]] );
+				}
+
+				// Snap endpoints near original polygon corners to avoid micro-slivers
+				Vec3dSub( d0, a0, surf_poly->p[edge_p0[e]] );
+				Vec3dSub( d1, a0, surf_poly->p[edge_p1[e]] );
+				if ( Vec3dLen( d0 ) < 0.15 ) Vec3dCopy( a0, surf_poly->p[edge_p0[e]] );
+				else if ( Vec3dLen( d1 ) < 0.15 ) Vec3dCopy( a0, surf_poly->p[edge_p1[e]] );
+
+				Vec3dSub( d0, b0, surf_poly->p[edge_p0[e]] );
+				Vec3dSub( d1, b0, surf_poly->p[edge_p1[e]] );
+				if ( Vec3dLen( d0 ) < 0.15 ) Vec3dCopy( b0, surf_poly->p[edge_p0[e]] );
+				else if ( Vec3dLen( d1 ) < 0.15 ) Vec3dCopy( b0, surf_poly->p[edge_p1[e]] );
+
+				Vec3dSub( seg, b0, a0 );
+				if ( Vec3dLen( seg ) < 0.05 )
+					break;
+
+				AddUniqueBorderVert( a0, surf_poly, border_verts, border_num, max_border );
+				AddUniqueBorderVert( b0, surf_poly, border_verts, border_num, max_border );
+
+				if ( fabs( da ) < 0.05 && fabs( db ) < 0.05 )
+					break;
+
+				if ( is_protruding && !SegmentNeedsProtrudingSkirt( a0, b0, norm, edge_perp_norms[e], surf_poly_obj ) )
+				{
+					num_skipped_concave++;
+					break;
+				}
+
+				if ( fabs( da ) >= 0.05 && fabs( db ) >= 0.05 )
+				{
+					sk = NewPolygon( 4 );
+					sk->pointnum = 4;
+					Vec3dCopy( sk->p[0], a );
+					Vec3dCopy( sk->p[1], b );
+					Vec3dCopy( sk->p[2], b0 );
+					Vec3dCopy( sk->p[3], a0 );
+				}
+				else if ( fabs( da ) >= 0.05 )
+				{
+					sk = NewPolygon( 3 );
+					sk->pointnum = 3;
+					Vec3dCopy( sk->p[0], a );
+					Vec3dCopy( sk->p[1], b0 );
+					Vec3dCopy( sk->p[2], a0 );
+				}
+				else
+				{
+					sk = NewPolygon( 3 );
+					sk->pointnum = 3;
+					Vec3dCopy( sk->p[0], a0 );
+					Vec3dCopy( sk->p[1], b );
+					Vec3dCopy( sk->p[2], b0 );
+				}
+
+				// Match GL_CW front-facing winding (inward for recessed, outward for protruding)
+				if ( da + db < 0.0 )
+					Vec3dFlip( want_norm, edge_norms[e] );
+				else
+					Vec3dCopy( want_norm, edge_norms[e] );
+
+				if ( CalcPolygonNormal( sk, sk_norm ) && Vec3dDotProduct( sk_norm, want_norm ) > 0.0 )
+				{
+					// Flip so (p1-p0)x(p2-p0) points away from viewer (CW from front)
+					int		f;
+					vec3d_t		tmpv[4];
+					for ( f = 0; f < sk->pointnum; f++ )
+						Vec3dCopy( tmpv[f], sk->p[f] );
+					for ( f = 0; f < sk->pointnum; f++ )
+						Vec3dCopy( sk->p[f], tmpv[(sk->pointnum - 1) - f] );
+				}
+
+				U_ListInsertAtHead( &skirt_list, sk );
+				num_skirts++;
+				break;
+			}
+		}
+	}
+
+	// Move generated skirts into poly_list
+	for ( ; ( p = U_ListRemoveAtHead( &skirt_list ) ) ; )
+	{
+		U_ListInsertAtHead( poly_list, p );
+	}
+
+	if ( out_clip_norms && out_clip_dists && out_clip_num )
+	{
+		for ( e = 0; e < num_edges; e++ )
+		{
+			Vec3dCopy( out_clip_norms[e], edge_norms[e] );
+			out_clip_dists[e] = edge_dists[e];
+		}
+		*out_clip_num = num_edges;
+	}
+
+	printf( " skirts: %d (skipped_concave/coplanar: %d, mitered_edges: %d), border_verts: %d\n", num_skirts, num_skipped_concave, num_mitered, *border_num );
+}
+
+/*
+  ==============================
   BuildMeshTileShape
 
   ==============================
 */
 
-hobj_t * BuildMeshTileShape( hobj_t *surf_poly, hobj_t *plane, hobj_t *texdef, hpair_t *mat_pair, u_list_t *poly_list )
+hobj_t * BuildMeshTileShape( hobj_t *surf_poly, hobj_t *plane, hobj_t *texdef, hpair_t *mat_pair, u_list_t *poly_list, vec3d_t *border_verts, int border_num )
 {
 	hobj_t		*shape;
-	hobj_t		*tmp;
 	hobj_t		*polygon;
 	hobj_t		*meshtile;
-
-	u_list_iter_t	iter;
-	polygon_t	*p;	
-
-	int		poly_num;
+	int		i;
+	char		tt[64];
 
 	shape = EasyNewClass( "shape" );
 
 	InsertHPair( shape, NewHPair2( "string", "tess_name", "meshtile" ) );
 
 	polygon = DeepCopyClass( surf_poly );
+	RemoveAndDestroyAllHPairsOfKey( polygon, "plane" );
+	RemoveAndDestroyAllHPairsOfKey( polygon, "texdef" );
 	EasyNewClsref( polygon, "plane", plane );
 
 	InsertClass( shape, polygon );
@@ -709,49 +1246,201 @@ hobj_t * BuildMeshTileShape( hobj_t *surf_poly, hobj_t *plane, hobj_t *texdef, h
 
 
 	meshtile = EasyNewClass( "meshtile" );
-	InsertClass( shape, meshtile );
-
-#if 0
-	poly_num = 0;
-	U_ListIterInit( &iter, poly_list );
-	for ( ; ( p = U_ListIterNext( &iter ) ) ; )
+	if ( border_verts && border_num > 0 )
 	{
-		if ( p->pointnum == 3 )
+		EasyNewInt( meshtile, "border_num", border_num );
+		for ( i = 0; i < border_num; i++ )
 		{
-			InsertClass( meshtile, CreateClassFromPolygon( p ) );
-			poly_num++;
-		}
-		else
-		{
-			int		j;
-			polygon_t		*tmp;
-			
-			tmp = NewPolygon( 3 );
-			tmp->pointnum = 3;
-			
-			Vec3dCopy( tmp->p[0], p->p[0] );
-
-			for ( j = 1; j < p->pointnum-1; j++ )
-			{
-
-				Vec3dCopy( tmp->p[1], p->p[j] );
-				Vec3dCopy( tmp->p[2], p->p[j+1] );
-				InsertClass( meshtile, CreateClassFromPolygon( tmp ) );
-				poly_num++;
-			}
-			FreePolygon( tmp );
+			sprintf( tt, "b%d", i );
+			EasyNewVec3d( meshtile, tt, border_verts[i] );
 		}
 	}
-
-	EasyNewInt( meshtile, "polynum", poly_num );
-#endif
+	InsertClass( shape, meshtile );
 
 	return shape;
+}
+
+static void ProcessMeshTileSurface(
+	hobj_t *surf_poly_obj,
+	hobj_t *plane,
+	hobj_t *texdef,
+	hobj_t *meshtile,
+	hpair_t *mat_pair,
+	hobj_t *c5_brush,
+	hobj_t *c5_surf,
+	hmanager_t *plane_hm,
+	const char *path_name,
+	hobj_t *shape_root,
+	int *num_total_tris )
+{
+	int		i, j;
+	vec3d_t		norm;
+	fp_t		dist;
+
+	hobj_t		*plane2;
+	vec3d_t		norm2;
+	fp_t		dist2;
+	hobj_search_iterator_t	surf2_iter;
+	hobj_t		*surf2;
+	int		s_contents;
+
+	fp_t		rotate;
+	vec2d_t		shift;
+	vec2d_t		scale;
+	vec2d_t		vec0, vec1;
+
+	fp_t		u_size, v_size, height, z_offset;
+	u_list_t	*raw_poly_list;
+	u_list_t	*base_tile_mesh;
+	polygon_t	*surf_poly;
+	hpair_t		*pair;
+	hobj_t		*shape;
+	char		tt[256];
+
+	vec3d_t		border_verts[MAX_BORDER_VERTS];
+	int		border_num = 0;
+	vec3d_t		clip_norms[MAX_POLY_EDGE_PLANES];
+	fp_t		clip_dists[MAX_POLY_EDGE_PLANES];
+	int		clip_num = 0;
+
+	surf_poly = CreatePolygonFromClass( surf_poly_obj );
+
+	EasyFindVec3d( norm, plane, "norm" );
+	EasyFindFloat( &dist, plane, "dist" );
+	EasyFindVec2d( shift, texdef, "shift" );
+	EasyFindVec2d( vec0, texdef, "vec0" );
+	EasyFindVec2d( vec1, texdef, "vec1" );
+
+	if ( vec0[0] == 0.0 && vec0[1] == 0.0 )
+		vec0[0] = 1.0;
+	if ( vec1[0] == 0.0 && vec1[1] == 0.0 )
+		vec1[1] = 1.0;
+
+	EasyFindVec2d( scale, texdef, "scale" );
+	EasyFindFloat( &rotate, texdef, "rotate" );
+
+	EasyFindFloat( &u_size, meshtile, "u_size" );
+	EasyFindFloat( &v_size, meshtile, "v_size" );
+	EasyFindFloat( &height, meshtile, "height" );
+
+	// Optional z_offset:
+	//   - normal brush polygons default to 0.0 (protruding z in [0, +height]: full 3D outside-corner silhouette, zero z-fighting)
+	//   - legacy c5 brushes default to -height (recessed z in [-height, 0])
+	pair = FindHPair( meshtile, "z_offset" );
+	if ( pair )
+		HPairCastToFloat_safe( &z_offset, pair );
+	else
+		z_offset = c5_brush ? -height : 0.0;
+
+	pair = FindHPair( meshtile, "raw_path" );
+	if ( !pair )
+		Error( "missing key 'raw_path'\n" );
+	sprintf( tt, "%s/%s", path_name, pair->value );
+	raw_poly_list = ReadPolygonList( tt );
+	if ( !raw_poly_list )
+		Error( "can't load raw polygons\n" );
+
+	printf( "%s: %d raw polygons/tile \n", pair->value, U_ListLength( raw_poly_list ) );
+	NormalizePolygonList( raw_poly_list );
+	{
+		vec3d_t		scl;
+		scl[0] = u_size;
+		scl[1] = v_size;
+		scl[2] = height;
+		ScalePolygonList( raw_poly_list, scl );
+	}
+	{
+		vec3d_t		shf;
+		shf[0] = 0.0;
+		shf[1] = 0.0;
+		shf[2] = z_offset;
+		ShiftPolygonList( raw_poly_list, shf );
+	}
+
+	if ( !c5_brush && z_offset >= -0.05 )
+	{
+		polygon_t *scan_poly = ExpandPolygonForMiter( surf_poly, norm, height * 2.0 + 2.0 );
+		base_tile_mesh = GenBaseTileMesh( scan_poly, norm, dist, vec0, vec1, shift, raw_poly_list, u_size, v_size, rotate, scale );
+		FreePolygon( scan_poly );
+	}
+	else
+	{
+		base_tile_mesh = GenBaseTileMesh( surf_poly, norm, dist, vec0, vec1, shift, raw_poly_list, u_size, v_size, rotate, scale );
+	}
+
+	if ( c5_brush )
+	{
+		// Legacy c5 brush mode: clip against sibling surfaces and miter planes
+		InitClassSearchIterator( &surf2_iter, c5_brush, "surface" );
+		for ( ; ( surf2 = SearchGetNextClass( &surf2_iter ) ) ; )
+		{
+			if ( surf2 == c5_surf )
+				continue;
+
+			EasyFindInt( &s_contents, surf2, "content" );
+			if ( !(s_contents & 32) )
+				continue;
+
+			plane2 = EasyLookupClsref( surf2, "plane", plane_hm );
+			EasyFindVec3d( norm2, plane2, "norm" );
+			EasyFindFloat( &dist2, plane2, "dist" );
+
+			ClipPolygonList( base_tile_mesh, norm2, dist2 );
+		}
+
+		for ( i = 0; i < surf_poly->pointnum; i++ )
+		{
+			j = (i+1==surf_poly->pointnum)?0:(i+1);
+
+			InitClassSearchIterator( &surf2_iter, c5_brush, "surface" );
+			for ( ; ( surf2 = SearchGetNextClass( &surf2_iter ) ) ; )
+			{
+				if ( surf2 == c5_surf )
+					continue;
+
+				plane2 = EasyLookupClsref( surf2, "plane", plane_hm );
+				EasyFindVec3d( norm2, plane2, "norm" );
+				EasyFindFloat( &dist2, plane2, "dist" );
+
+				if ( fabs(Vec3dDotProduct( surf_poly->p[i], norm2 )-dist2 ) < 0.1 &&
+				     fabs(Vec3dDotProduct( surf_poly->p[j], norm2 )-dist2 ) < 0.1 )
+				{
+					vec3d_t		delta1, delta2;
+					vec3d_t		cross;
+
+					Vec3dSub( delta1, surf_poly->p[j], surf_poly->p[i] );
+					Vec3dAdd( delta2, norm, norm2 );
+					Vec3dUnify( delta1 );
+					Vec3dUnify( delta2 );
+
+					Vec3dCrossProduct( cross, delta1, delta2 );
+					Vec3dUnify( cross );
+
+					dist2 = Vec3dInitPlane2( cross, surf_poly->p[i] );
+					ClipPolygonList( base_tile_mesh, cross, dist2 );
+					break;
+				}
+			}
+		}
+	}
+	else
+	{
+		// Normal brush polygon mode: perpendicular edge clip + watertight z=0 boundary skirts
+		bool_t is_protruding = ( z_offset >= -0.05 );
+		ClipAndBuildBoundarySkirts( base_tile_mesh, surf_poly, surf_poly_obj, norm, dist, is_protruding, border_verts, &border_num, MAX_BORDER_VERTS, clip_norms, clip_dists, &clip_num );
+	}
+
+	shape = BuildMeshTileShape( surf_poly_obj, plane, texdef, mat_pair, base_tile_mesh, border_verts, border_num );
+	BuildTriMesh( shape, base_tile_mesh, clip_norms, clip_dists, clip_num );
+	InsertClass( shape_root, shape );
+
+	*num_total_tris += U_ListLength( base_tile_mesh );
 }
 
 int main( int argc, char *argv[] )
 {
 	char		*in_brush_name;
+	char		*in_poly_name;
 	char		*out_shape_name;
 	char		*out_glmesh_name;
 	char		*in_plane_name;
@@ -760,7 +1449,8 @@ int main( int argc, char *argv[] )
 	char		*in_tm_name;
 	char		*path_name;
 	
-	hobj_t		*brush_root;	
+	hobj_t		*brush_root = NULL;	
+	hobj_t		*poly_root = NULL;
 	hmanager_t	*plane_hm;
 	hmanager_t	*texdef_hm;
 	hmanager_t	*texture_hm;
@@ -769,16 +1459,16 @@ int main( int argc, char *argv[] )
 
 	hobj_search_iterator_t	brush_iter;
 	hobj_search_iterator_t	surf_iter;
-	hobj_search_iterator_t	surf2_iter;
+	hobj_search_iterator_t	poly_iter;
 	hobj_t		*brush;
 	hobj_t		*surf;
-	hobj_t		*surf2;
+	hobj_t		*poly_obj;
 	
 	hobj_t		*shape_root;
-	hobj_t		*shape;
 	FILE		*h;
 
 	int		num_total_tris;
+	int		num_poly_shapes = 0;
 
 	char		tt[256];
 
@@ -793,7 +1483,8 @@ int main( int argc, char *argv[] )
 	if ( argc == 1 )
 	{
 		puts( "usage:" );
-		puts( " -i	: input bspbrush class" );
+		puts( " -i	: input c5 bspbrush class (optional if -ipoly given)" );
+		puts( " -ipoly	: input merged polygon class for normal-brush meshtiles (optional)" );
 		puts( " -o	: output shape class" );
 		puts( " -obin	: output glmesh binary" );
 		puts( " -pl	: input plane class" );
@@ -806,6 +1497,7 @@ int main( int argc, char *argv[] )
 	}
 
 	in_brush_name = GetCmdOpt2( "-i" );
+	in_poly_name = GetCmdOpt2( "-ipoly" );
 	out_shape_name = GetCmdOpt2( "-o" );
 	out_glmesh_name = GetCmdOpt2( "-obin" );
 	in_plane_name = GetCmdOpt2( "-pl" );
@@ -814,8 +1506,8 @@ int main( int argc, char *argv[] )
 	in_tm_name = GetCmdOpt2( "-tm" );
 	path_name = GetCmdOpt2( "-path" );
 
-	if ( !in_brush_name )
-		Error( "no input bspbrush class\n" );
+	if ( !in_brush_name && !in_poly_name )
+		Error( "no input bspbrush (-i) or polygon (-ipoly) class\n" );
 	if ( !out_shape_name )
 		Error( "no output shape class\n" );
 	if ( !out_glmesh_name )
@@ -831,9 +1523,18 @@ int main( int argc, char *argv[] )
 	if ( !path_name )
 		Error( "no config path\n" );
 
-	brush_root = ReadClassFile( in_brush_name );
-	if ( !brush_root )
-		Error( "can't read bspbrush class\n" );
+	if ( in_brush_name )
+	{
+		brush_root = ReadClassFile( in_brush_name );
+		if ( !brush_root )
+			Error( "can't read bspbrush class\n" );
+	}
+	if ( in_poly_name )
+	{
+		poly_root = ReadClassFile( in_poly_name );
+		if ( !poly_root )
+			Error( "can't read polygon class '%s'\n", in_poly_name );
+	}
 
 	texdef_hm = NewHManagerLoadClass( in_texdef_name );
 	if ( !texdef_hm )
@@ -856,226 +1557,90 @@ int main( int argc, char *argv[] )
 
 
 	shape_root = NewClass( "shapes", "meshtiles0" );
-	
-	//
-	// for all c5 brushes
-	//
-
 	num_total_tris = 0;
 
-	InitClassSearchIterator( &brush_iter, brush_root, "bspbrush" );
-	for ( ; ( brush = SearchGetNextClass( &brush_iter ) ) ; )
+	//
+	// 1. Legacy c5 brushes
+	//
+	if ( brush_root )
 	{
-		int		b_contents;
-		int		num_surf;
-
-		vec3d_t		v;
-		hobj_t		*surf_poly_obj;
-		polygon_t	*surf_poly;
-		
-
-		EasyFindInt( &b_contents, brush, "content" );
-		if ( b_contents != 5 )
+		InitClassSearchIterator( &brush_iter, brush_root, "bspbrush" );
+		for ( ; ( brush = SearchGetNextClass( &brush_iter ) ) ; )
 		{
-			continue;
-		}
+			int		b_contents;
+			int		num_surf;
 
-
-		//
-		// for all surfaces
-		//
-		InitClassSearchIterator( &surf_iter, brush, "surface" );
-		for ( num_surf = 0; ( surf = SearchGetNextClass( &surf_iter ) ) ; num_surf++ )
-		{
-			int	s_contents;
-
-			hobj_t	*plane;
-			hobj_t	*texdef;
-			hobj_t	*texture;
-			hobj_t	*meshtile;
-			hpair_t	*pair;
-			hpair_t	*mat_pair;
-#if 1
-			EasyFindInt( &s_contents, surf, "content" );
-
-			if ( !(s_contents & 32) )
-			{				
-				// no substructur flag
+			EasyFindInt( &b_contents, brush, "content" );
+			if ( b_contents != 5 )
 				continue;
-			}
-#endif
-//			GenerateMeshtile( surf, plane_hm, texdef_hm, 
 
-			plane = EasyLookupClsref( surf, "plane", plane_hm );
-			texdef = EasyLookupClsref( surf, "texdef", texdef_hm );
+			InitClassSearchIterator( &surf_iter, brush, "surface" );
+			for ( num_surf = 0; ( surf = SearchGetNextClass( &surf_iter ) ) ; num_surf++ )
+			{
+				int	s_contents;
+				hobj_t	*plane, *texdef, *texture, *meshtile, *surf_poly_obj;
+				hpair_t	*pair, *mat_pair;
+
+				EasyFindInt( &s_contents, surf, "content" );
+				if ( !(s_contents & 32) )
+					continue;
+
+				plane = EasyLookupClsref( surf, "plane", plane_hm );
+				texdef = EasyLookupClsref( surf, "texdef", texdef_hm );
+				texture = EasyLookupClsref( texdef, "texture", texture_hm );
+
+				pair = FindHPair( texture, "ident" );
+				if ( !pair )
+					Error( "missing key 'ident'\n" );
+
+				meshtile = FindClass( meshtile_root, pair->value );
+				if ( !meshtile )
+					Error( "no meshtile defs for ident '%s'\n", pair->value );
+
+				mat_pair = FindHPair( tm_root, pair->value );
+				surf_poly_obj = FindClassType( surf, "polygon" );
+
+				ProcessMeshTileSurface( surf_poly_obj, plane, texdef, meshtile, mat_pair,
+					brush, surf, plane_hm, path_name, shape_root, &num_total_tris );
+			}
+		}
+	}
+
+	//
+	// 2. Normal brush polygons (texture-ident driven)
+	//
+	if ( poly_root )
+	{
+		InitWorldPolyInfos( poly_root, plane_hm, texdef_hm, texture_hm, meshtile_root );
+
+		InitClassSearchIterator( &poly_iter, poly_root, "polygon" );
+		for ( ; ( poly_obj = SearchGetNextClass( &poly_iter ) ) ; )
+		{
+			hobj_t	*plane, *texdef, *texture, *meshtile;
+			hpair_t	*pair, *mat_pair;
+
+			if ( !FindHPair( poly_obj, "texdef" ) )
+				continue;
+
+			texdef = EasyLookupClsref( poly_obj, "texdef", texdef_hm );
 			texture = EasyLookupClsref( texdef, "texture", texture_hm );
 
 			pair = FindHPair( texture, "ident" );
 			if ( !pair )
-				Error( "missing key 'ident'\n" );
+				continue;
 
 			meshtile = FindClass( meshtile_root, pair->value );
 			if ( !meshtile )
-			{
-				Error( "no meshtile defs for ident '%s'\n", pair->value );
-			}
+				continue;
 
+			plane = EasyLookupClsref( poly_obj, "plane", plane_hm );
 			mat_pair = FindHPair( tm_root, pair->value );
-			
-			{
-				int		i, j;
-				vec3d_t		norm;
-				fp_t		dist;
 
-				hobj_t		*plane2;
-				vec3d_t		norm2;
-				fp_t		dist2;				
-
-				fp_t		rotate;
-				vec2d_t		shift;
-				vec2d_t		scale;
-				vec2d_t		vec0, vec1;
-
-				fp_t		u_size, v_size, height;
-				u_list_t	*raw_poly_list;
-
-
-				u_list_t		*base_tile_mesh;
-				
-
-				surf_poly_obj = FindClassType( surf, "polygon" );
-				surf_poly = CreatePolygonFromClass( surf_poly_obj );
-
-				EasyFindVec3d( norm, plane, "norm" );
-				EasyFindFloat( &dist, plane, "dist" );
-				EasyFindVec2d( shift, texdef, "shift" );
-				EasyFindVec2d( vec0, texdef, "vec0" );
-				EasyFindVec2d( vec1, texdef, "vec1" );
-			     
-
-				if ( vec0[0] == 0.0 && vec0[1] == 0.0 )
-				{
-					vec0[0] = 1.0;
-				}
-				if ( vec1[0] == 0.0 && vec1[1] == 0.0 )
-				{
-					vec1[1] = 1.0;
-				}
-
-				EasyFindVec2d( scale, texdef, "scale" );
-				EasyFindFloat( &rotate, texdef, "rotate" );
-				
-				EasyFindFloat( &u_size, meshtile, "u_size" );
-				EasyFindFloat( &v_size, meshtile, "v_size" );
-				EasyFindFloat( &height, meshtile, "height" );
-				
-				pair = FindHPair( meshtile, "raw_path" );
-				if ( !pair )
-					Error( "missing key 'raw_path'\n" );
-				sprintf( tt, "%s/%s", path_name, pair->value );
-				raw_poly_list = ReadPolygonList( tt );
-				if ( !raw_poly_list )
-					Error( "can't load raw polygons\n" );
-
-				printf( "%s: %d raw polygons/tile \n", pair->value, U_ListLength( raw_poly_list ) );
-				NormalizePolygonList( raw_poly_list );
-				{
-					vec3d_t		scl;
-					scl[0] = u_size;
-					scl[1] = v_size;
-					scl[2] = height;
-					ScalePolygonList( raw_poly_list, scl );
-				}
-
-				{
-					vec3d_t		shf;
-					shf[0] = 0.0;
-					shf[1] = 0.0;
-					shf[2] = -height;
-					ShiftPolygonList( raw_poly_list, shf );
-				}
-				
-				base_tile_mesh = GenBaseTileMesh( surf_poly, norm, dist, vec0, vec1, shift, raw_poly_list, u_size, v_size, rotate, scale );
-
-				//
-				// clip base by all surface planes
-				//
-
-				InitClassSearchIterator( &surf2_iter, brush, "surface" );
-				for ( ; ( surf2 = SearchGetNextClass( &surf2_iter ) ) ; )
-				{
-					if ( surf2 == surf )
-						continue;
-					
-					EasyFindInt( &s_contents, surf2, "content" );
-					
-					if ( !(s_contents & 32) )
-					{				
-						// no substructur flag
-						continue;
-					}
-
-					plane2 = EasyLookupClsref( surf2, "plane", plane_hm );
-					EasyFindVec3d( norm2, plane2, "norm" );
-					EasyFindFloat( &dist2, plane2, "dist" );
-					
-					ClipPolygonList( base_tile_mesh, norm2, dist2 );
-				}
-
-
-				for ( i = 0; i < surf_poly->pointnum; i++ )
-				{
-					j = (i+1==surf_poly->pointnum)?0:(i+1);
-					
-					// search surf, which the edge is on
-					InitClassSearchIterator( &surf2_iter, brush, "surface" );
-					for ( ; ( surf2 = SearchGetNextClass( &surf2_iter ) ) ; )
-					{
-						if ( surf2 == surf )
-							continue;
-
-						plane2 = EasyLookupClsref( surf2, "plane", plane_hm );
-						EasyFindVec3d( norm2, plane2, "norm" );
-						EasyFindFloat( &dist2, plane2, "dist" );
-
-						if ( fabs(Vec3dDotProduct( surf_poly->p[i], norm2 )-dist2 ) < 0.1 &&
-						     fabs(Vec3dDotProduct( surf_poly->p[j], norm2 )-dist2 ) < 0.1 )
-						{
-							// that's the surf
-
-							vec3d_t		delta1, delta2;
-							vec3d_t		cross;
-							
-							Vec3dSub( delta1, surf_poly->p[j], surf_poly->p[i] );
-							Vec3dAdd( delta2, norm, norm2 );
-							Vec3dUnify( delta1 );
-							Vec3dUnify( delta2 );
-							
-							Vec3dCrossProduct( cross, delta1, delta2 );
-							Vec3dUnify( cross );
-
-							dist2 = Vec3dInitPlane2( cross, surf_poly->p[i] );
-							ClipPolygonList( base_tile_mesh, cross, dist2 );
-							break;							
-						}
-					}					
-				}
-
-//				DrawPolygonList( base_tile_mesh );
-
-				//
-				// build meshtile shape
-				//
-				plane = EasyLookupClsref( surf, "plane", plane_hm );
-				shape = BuildMeshTileShape( surf_poly_obj, plane, texdef, mat_pair, base_tile_mesh );
-				BuildTriMesh( shape, base_tile_mesh );
-				InsertClass( shape_root, shape );
-
-				num_total_tris += U_ListLength( base_tile_mesh );
-			}
-			
-			
+			ProcessMeshTileSurface( poly_obj, plane, texdef, meshtile, mat_pair,
+				NULL, NULL, plane_hm, path_name, shape_root, &num_total_tris );
+			num_poly_shapes++;
 		}
+		printf( " generated %d normal-brush meshtile shapes\n", num_poly_shapes );
 	}
 
 	printf( " generated %d triangles\n", num_total_tris );

@@ -53,7 +53,7 @@
 
   ==============================
 */
-hobj_t * SFace2Shape( hobj_t *sface, hmanager_t *tdhm, hmanager_t *txhm, hobj_t *tmobj )
+hobj_t * SFace2Shape( hobj_t *sface, hmanager_t *tdhm, hmanager_t *txhm, hobj_t *tmobj, hobj_t *mtobj )
 {
 	hobj_t		*shape;
 	hobj_t		*polygon;
@@ -81,11 +81,16 @@ hobj_t * SFace2Shape( hobj_t *sface, hmanager_t *tdhm, hmanager_t *txhm, hobj_t 
 		Error( "missing key 'ident'\n" );
 
 	//
-	// remove sky sfaces
+	// remove sky sfaces and meshtile-claimed sfaces
 	//
 	if ( strstr( pair->value, "sky" ) )
 	{
 		// fixme: destroy 'shape' and 'polygon'
+		return NULL;
+	}
+
+	if ( mtobj && FindClass( mtobj, pair->value ) )
+	{
 		return NULL;
 	}
 
@@ -128,12 +133,14 @@ int main( int argc, char *argv[] )
 	char	*in_texdef_name;
 	char	*in_texture_name;
 	char	*in_texture_material_name;
+	char	*in_meshtile_name;
 
 	int	remove_num;
 
 	hmanager_t	*tdhm;
 	hmanager_t	*txhm;
 	hmanager_t	*tmhm;
+	hobj_t		*mt_root = NULL;
 
 	hmanager_t	*sfacehm;
 
@@ -152,6 +159,7 @@ int main( int argc, char *argv[] )
 	in_texdef_name = GetCmdOpt2( "-td" );
 	in_texture_name = GetCmdOpt2( "-tx" );
 	in_texture_material_name = GetCmdOpt2( "-tm" );
+	in_meshtile_name = GetCmdOpt2( "-mt" );
 
 	printf( "output shape class: %s\n", out_shape_name );
 
@@ -186,6 +194,14 @@ int main( int argc, char *argv[] )
 	if ( ! ( tmhm = NewHManagerLoadClass( in_texture_material_name ) ) )
 		Error( "load failed\n" );
 
+	if ( in_meshtile_name )
+	{
+		printf( "input meshtile config: %s\n", in_meshtile_name );
+		mt_root = ReadClassFile( in_meshtile_name );
+		if ( !mt_root )
+			Error( "can't read meshtile config '%s'\n", in_meshtile_name );
+	}
+
 	shape_root = NewClass( "shapes", "sfaces0" );
 
 	remove_num = 0;
@@ -194,7 +210,7 @@ int main( int argc, char *argv[] )
 	{
 		hobj_t		*shape;
 
-		shape = SFace2Shape( sface, tdhm, txhm, HManagerGetRootClass( tmhm ) );
+		shape = SFace2Shape( sface, tdhm, txhm, HManagerGetRootClass( tmhm ), mt_root );
 
 		if ( !shape )
 		{
@@ -205,7 +221,7 @@ int main( int argc, char *argv[] )
 		InsertClass( shape_root, shape );
 	}
 
-	printf( " %d sfaces (sky ...) are ignored\n", remove_num );
+	printf( " %d sfaces (sky / meshtile) are ignored\n", remove_num );
 
 	h = fopen( out_shape_name, "w" );
 	if ( !h )

@@ -363,6 +363,9 @@ void CheckPoint( vec3d_t p )
 {
 	int		i;
 	fp_t		*p1, *p2;
+
+	if ( jpnum >= MAX_POINTS_ON_POLYGON - 1 )
+		return;
 	
 	for ( i = 0; i < jpnum; i++ )
 	{
@@ -452,6 +455,10 @@ void PolygonListFixTjunctions( u_list_t *list )
 			for ( m = 0; m < fix2->p->pointnum; m++ )
 			{
 				CheckPoint( fix2->p->p[m] );
+			}
+			for ( m = 0; m < fix2->extra_num; m++ )
+			{
+				CheckPoint( fix2->extra_verts[m] );
 			}
 		}
 //		printf( "jpoly: %d\n", jpnum );
@@ -573,7 +580,7 @@ u_list_t * BuildPolygonList( hmanager_t *shapehm )
 		if ( !pair )
 			Error( "missing key 'tess_name' in shape '%s'\n", shape->name );
 
-		if ( !strcmp( pair->value, "sface" ) )
+		if ( !strcmp( pair->value, "sface" ) || !strcmp( pair->value, "meshtile" ) )
 		{
 			// ok
 		}
@@ -586,6 +593,35 @@ u_list_t * BuildPolygonList( hmanager_t *shapehm )
 		
 		fix = NEW( fixpoly_t );
 		fix->self = polygon;
+
+		if ( !strcmp( pair->value, "meshtile" ) )
+		{
+			hobj_t	*mt = FindClassType( shape, "meshtile" );
+			hpair_t	*bnum_pair = mt ? FindHPair( mt, "border_num" ) : NULL;
+			if ( bnum_pair )
+			{
+				int	bnum = 0, b;
+				char	key[64];
+				HPairCastToInt_safe( &bnum, bnum_pair );
+				if ( bnum > 0 )
+				{
+					fix->extra_verts = (vec3d_t *)malloc( sizeof( vec3d_t ) * bnum );
+					fix->extra_num = 0;
+					for ( b = 0; b < bnum; b++ )
+					{
+						hpair_t	*vp;
+						sprintf( key, "b%d", b );
+						vp = FindHPair( mt, key );
+						if ( vp )
+						{
+							HPairCastToVec3d_safe( fix->extra_verts[fix->extra_num], vp );
+							fix->extra_num++;
+						}
+					}
+				}
+			}
+		}
+
 		U_ListInsertAtHead( list, fix );
 	}
 	
@@ -626,6 +662,10 @@ void SetupPolygonList( u_list_t *list )
 			sprintf( tt, "%d", i );
 			EasyFindVec3d( p->p[i], polycls, tt );
 			Vec3dAddToBB( fix->min, fix->max, p->p[i] );			
+		}
+		for ( i = 0; i < fix->extra_num; i++ )
+		{
+			Vec3dAddToBB( fix->min, fix->max, fix->extra_verts[i] );
 		}
 		
 		p2 = PolygonRemoveEqualPoints( p );

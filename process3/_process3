@@ -152,15 +152,15 @@ echo $?
 sface2shape -i _epoly_poly_c4.hobj -o _shape_sface_c4.hobj -td _texdef.hobj -tx _texture.hobj -tm `cdbget -s -k light/texture`
 echo $?
 
-# build meshtile shapes from c5 brushes 
+# build meshtile shapes from c5 brushes and normal-brush polygons matching shape_config/meshtile.hobj
 csg2 -i _bspbrush_c5.hobj -o _bspbrush_c5.hobj --no-csg --save-with-polygons
 echo $?
 
-meshtile1 -i _bspbrush_c5.hobj -o _shape_meshtile.hobj -obin _glmesh_meshtile.bin -td _texdef.hobj -tx _texture.hobj -path `cdbget -s -k project/base` -pl _plane.hobj -tm `cdbget -s -k light/texture`	
+meshtile1 -i _bspbrush_c5.hobj -ipoly _polymerge_poly.hobj -o _shape_meshtile.hobj -obin _glmesh_meshtile.bin -td _texdef.hobj -tx _texture.hobj -path `cdbget -s -k project/base` -pl _plane.hobj -tm `cdbget -s -k light/texture`	
 echo $?
 
-# build initial shapes
-sface2shape -i _polymerge_poly.hobj -o _shape_sface.hobj -td _texdef.hobj -tx _texture.hobj -tm `cdbget -s -k light/texture`
+# build initial shapes (skipping faces handled by meshtile1)
+sface2shape -i _polymerge_poly.hobj -o _shape_sface.hobj -td _texdef.hobj -tx _texture.hobj -tm `cdbget -s -k light/texture` -mt `cdbget -s -k project/base`/shape_config/meshtile.hobj
 echo $?
 
 cface2shape -i _cpoly.hobj -o _shape_cface.hobj -pl _plane.hobj -tm `cdbget -s -k light/texture`

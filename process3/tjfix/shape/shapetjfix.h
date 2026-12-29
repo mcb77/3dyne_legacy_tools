@@ -85,6 +85,9 @@ typedef struct fixpoly_s
 
 	polygon_t	*p;
 	polygon_t	*fix;
+
+	int		extra_num;
+	vec3d_t		*extra_verts;
 } fixpoly_t;
 
 #define MAX_FACES		( 65000 )
