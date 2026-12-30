@@ -883,22 +883,52 @@ static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned ch
 	hobj_t			*shape, *glmesh, *light, *sector;
 	hpair_t			*pair;
 	vec3d_t			ambient = { 0.08f, 0.09f, 0.11f };
+	bool_t			have_sky_light = false;
+	vec3d_t			sky_light_to = { 0.45f, 0.65f, 0.60f }; // unit vector pointing TOWARD sky light
+	vec3d_t			sky_light_col = { 0.0f, 0.0f, 0.0f };
+	vec3d_t			horizon_col = { 0.03f, 0.04f, 0.06f };
+	fp_t			horizon_dist = 12000.0f;
 	int			mesh_count = 0, vert_count = 0;
 
 	if ( !glmesh_buf || glmesh_size == 0 )
 		return 0;
 
-	// Use sector ambient from ats.hobj if present (gives static models same shadow floor as BSP lightmaps)
+	// Use sector ambient & optional directional sky light from ats.hobj
 	InitClassSearchIterator( &liter, HManagerGetRootClass( athm ), "sector" );
 	if ( (sector = SearchGetNextClass( &liter )) )
 	{
 		if ( (pair = FindHPair( sector, "ambient" )) )
 		{
 			HPairCastToVec3d_safe( ambient, pair );
-			// Slight floor so unlit industrial metal silhouettes still read cleanly
-			if ( ambient[0] < 0.05f ) ambient[0] = 0.05f;
-			if ( ambient[1] < 0.05f ) ambient[1] = 0.05f;
-			if ( ambient[2] < 0.06f ) ambient[2] = 0.06f;
+			if ( ambient[0] < 0.025f ) ambient[0] = 0.025f;
+			if ( ambient[1] < 0.025f ) ambient[1] = 0.025f;
+			if ( ambient[2] < 0.035f ) ambient[2] = 0.035f;
+		}
+		if ( (pair = FindHPair( sector, "sky_light_dir" )) )
+		{
+			vec3d_t	dir;
+			fp_t	len;
+			HPairCastToVec3d_safe( dir, pair );
+			len = Vec3dLen( dir );
+			if ( len > 1e-5f )
+			{
+				// sky_light_dir is ray travel direction; light vector points opposite
+				Vec3dScale( sky_light_to, -1.0f / len, dir );
+				have_sky_light = true;
+			}
+		}
+		if ( (pair = FindHPair( sector, "sky_light_color" )) )
+		{
+			HPairCastToVec3d_safe( sky_light_col, pair );
+		}
+		if ( (pair = FindHPair( sector, "horizon_color" )) )
+		{
+			HPairCastToVec3d_safe( horizon_col, pair );
+		}
+		if ( (pair = FindHPair( sector, "horizon_dist" )) )
+		{
+			HPairCastToFloat_safe( &horizon_dist, pair );
+			if ( horizon_dist < 500.0f ) horizon_dist = 500.0f;
 		}
 	}
 
@@ -908,10 +938,26 @@ static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned ch
 		int		ofs_v, num_v, ofs_n, num_n, ofs_c, num_c, i;
 		vec3d_t		*verts, *norms, *cols;
 		vec3d_t		bmin, bmax;
+		bool_t		is_sky_mesh = false;
+		int		receive_sky_light = 0;
 
 		pair = FindHPair( shape, "tess_name" );
-		if ( !pair || strcmp( pair->value, "static_mesh" ) )
+		if ( !pair )
 			continue;
+		if ( !strcmp( pair->value, "sky_mesh" ) )
+		{
+			is_sky_mesh = true;
+			receive_sky_light = 1;
+		}
+		else if ( !strcmp( pair->value, "static_mesh" ) )
+		{
+			if ( (pair = FindHPair( shape, "receive_sky_light" )) )
+				HPairCastToInt_safe( &receive_sky_light, pair );
+		}
+		else
+		{
+			continue;
+		}
 
 		glmesh = FindClassType( shape, "glmesh" );
 		if ( !glmesh )
@@ -938,11 +984,46 @@ static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned ch
 		Vec3dInitBB( bmin, bmax, 999999.9 );
 		for ( i = 0; i < num_v; i++ )
 		{
-			fp_t hemi = 0.025f * ( 0.5f + 0.5f * norms[i][1] );
+			fp_t hemi = ( is_sky_mesh ? 0.015f : 0.025f ) * ( 0.5f + 0.5f * norms[i][1] );
 			cols[i][0] = ambient[0] + hemi;
 			cols[i][1] = ambient[1] + hemi;
-			cols[i][2] = ambient[2] + hemi * 1.15f;
+			cols[i][2] = ambient[2] + hemi * 1.20f;
+
+			if ( have_sky_light && receive_sky_light )
+			{
+				fp_t ndotl = Vec3dDotProduct( norms[i], sky_light_to );
+				if ( ndotl > 0.0f )
+				{
+					cols[i][0] += sky_light_col[0] * ndotl;
+					cols[i][1] += sky_light_col[1] * ndotl;
+					cols[i][2] += sky_light_col[2] * ndotl;
+				}
+			}
+
 			Vec3dAddToBB( bmin, bmax, verts[i] );
+		}
+
+		// Sky backdrop meshes sit outside the BSP: apply horizon atmospheric fade & skip interior lights
+		if ( is_sky_mesh )
+		{
+			for ( i = 0; i < num_v; i++ )
+			{
+				fp_t r_horiz = sqrt( verts[i][0] * verts[i][0] + verts[i][2] * verts[i][2] );
+				fp_t fade = r_horiz / horizon_dist;
+				if ( fade < 0.0f ) fade = 0.0f;
+				if ( fade > 1.0f ) fade = 1.0f;
+				// Smooth quadratic atmospheric veil into dark night horizon
+				fade = fade * fade;
+				cols[i][0] = cols[i][0] * (1.0f - fade) + horizon_col[0] * fade;
+				cols[i][1] = cols[i][1] * (1.0f - fade) + horizon_col[1] * fade;
+				cols[i][2] = cols[i][2] * (1.0f - fade) + horizon_col[2] * fade;
+				if ( cols[i][0] > 1.0f ) cols[i][0] = 1.0f;
+				if ( cols[i][1] > 1.0f ) cols[i][1] = 1.0f;
+				if ( cols[i][2] > 1.0f ) cols[i][2] = 1.0f;
+			}
+			mesh_count++;
+			vert_count += num_v;
+			continue;
 		}
 
 		// Accumulate point lights

@@ -1833,11 +1833,12 @@ static int SM_AllocBytes( int bytes )
 	return ofs;
 }
 
-static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *shape_root, int *num_total_tris )
+static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *shape_root, int *num_total_tris, const char *at_type, const char *out_tess_name )
 {
 	hobj_search_iterator_t	iter;
 	hobj_t			*at;
 	int			num_shapes = 0;
+	bool_t			is_sky_mesh = ( strcmp( out_tess_name, "sky_mesh" ) == 0 );
 
 	vec3d_t		*v_buf = (vec3d_t *)malloc( sizeof( vec3d_t ) * SM_MAX_VERTS );
 	vec2d_t		*vt_buf = (vec2d_t *)malloc( sizeof( vec2d_t ) * SM_MAX_VERTS );
@@ -1847,7 +1848,7 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 	if ( !v_buf || !vt_buf || !vn_buf || !t_buf )
 		Error( "out of memory for static_mesh loader\n" );
 
-	InitClassSearchIterator( &iter, at_root, "static_mesh" );
+	InitClassSearchIterator( &iter, at_root, (char *)at_type );
 	for ( ; ( at = SearchGetNextClass( &iter ) ) ; )
 	{
 		hpair_t		*pair;
@@ -1857,7 +1858,11 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 		char		model_path[512];
 		char		collision[64] = "bbox";
 		char		mat_override[128] = "";
-		int		cast_shadows = 1;
+		int		cast_shadows = is_sky_mesh ? 0 : 1;
+		int		receive_sky_light = is_sky_mesh ? 1 : 0;
+
+		if ( is_sky_mesh )
+			strcpy( collision, "none" );
 
 		char		group_mtls[SM_MAX_GROUPS][128];
 		int		num_groups = 0;
@@ -1879,13 +1884,18 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 			HPairCastToVec3d_safe( angles, pair );
 		if ( (pair = FindHPair( at, "scale" )) )
 			HPairCastToVec3d_safe( scale, pair );
-		if ( (pair = FindHPair( at, "collision" )) )
+		if ( !is_sky_mesh )
 		{
-			strncpy( collision, pair->value, sizeof( collision ) - 1 );
-			collision[sizeof( collision ) - 1] = '\0';
+			if ( (pair = FindHPair( at, "collision" )) )
+			{
+				strncpy( collision, pair->value, sizeof( collision ) - 1 );
+				collision[sizeof( collision ) - 1] = '\0';
+			}
+			if ( (pair = FindHPair( at, "cast_shadows" )) )
+				HPairCastToInt_safe( &cast_shadows, pair );
+			if ( (pair = FindHPair( at, "receive_sky_light" )) )
+				HPairCastToInt_safe( &receive_sky_light, pair );
 		}
-		if ( (pair = FindHPair( at, "cast_shadows" )) )
-			HPairCastToInt_safe( &cast_shadows, pair );
 		if ( (pair = FindHPair( at, "material" )) )
 		{
 			strncpy( mat_override, pair->value, sizeof( mat_override ) - 1 );
@@ -2083,10 +2093,11 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 			out_cmd[2] = 0; // BE_CMD_END
 
 			shape = EasyNewClass( "shape" );
-			InsertHPair( shape, NewHPair2( "string", "tess_name", "static_mesh" ) );
+			InsertHPair( shape, NewHPair2( "string", "tess_name", (char *)out_tess_name ) );
 			InsertHPair( shape, NewHPair2( "string", "texture", group_mtls[g] ) );
 			InsertHPair( shape, NewHPair2( "string", "collision", collision ) );
 			EasyNewInt( shape, "cast_shadows", cast_shadows );
+			EasyNewInt( shape, "receive_sky_light", receive_sky_light );
 			EasyNewVec3d( shape, "min", bmin );
 			EasyNewVec3d( shape, "max", bmax );
 
@@ -2332,12 +2343,13 @@ int main( int argc, char *argv[] )
 	}
 
 	//
-	// 3. Static environment models (static_mesh archetypes from ats.hobj)
+	// 3. Static environment models & 3D sky_mesh backdrops (from ats.hobj)
 	//
 	if ( at_root )
 	{
-		int num_sm = ProcessStaticMeshes( at_root, path_name, shape_root, &num_total_tris );
-		printf( " generated %d static_mesh shapes\n", num_sm );
+		int num_sm = ProcessStaticMeshes( at_root, path_name, shape_root, &num_total_tris, "static_mesh", "static_mesh" );
+		int num_sky = ProcessStaticMeshes( at_root, path_name, shape_root, &num_total_tris, "sky_mesh", "sky_mesh" );
+		printf( " generated %d static_mesh shapes, %d sky_mesh shapes\n", num_sm, num_sky );
 	}
 
 	printf( " generated %d triangles\n", num_total_tris );

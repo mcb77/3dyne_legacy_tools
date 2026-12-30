@@ -1005,6 +1005,10 @@ class WireProject:
         sky: Optional[str] = None,
         gloom: Optional[float] = None,
         gloom_dist: Optional[float] = None,
+        sky_light_dir: Optional[Vec3] = None,
+        sky_light_color: Optional[Vec3] = None,
+        horizon_color: Optional[Vec3] = None,
+        horizon_dist: Optional[float] = None,
     ) -> Archetype:
         pairs = [
             ("STRING", "name", name),
@@ -1018,6 +1022,14 @@ class WireProject:
             pairs.append(("FLOAT", "gloom", f"{gloom:.3f}"))
         if gloom_dist is not None:
             pairs.append(("FLOAT", "gloom_dist", f"{gloom_dist:.1f}"))
+        if sky_light_dir is not None:
+            pairs.append(("VEC3D", "sky_light_dir", f"{sky_light_dir[0]:.4f} {sky_light_dir[1]:.4f} {sky_light_dir[2]:.4f}"))
+        if sky_light_color is not None:
+            pairs.append(("VEC3D", "sky_light_color", f"{sky_light_color[0]:.3f} {sky_light_color[1]:.3f} {sky_light_color[2]:.3f}"))
+        if horizon_color is not None:
+            pairs.append(("VEC3D", "horizon_color", f"{horizon_color[0]:.3f} {horizon_color[1]:.3f} {horizon_color[2]:.3f}"))
+        if horizon_dist is not None:
+            pairs.append(("FLOAT", "horizon_dist", f"{horizon_dist:.1f}"))
         return self.add_archetype("sector", origin, pairs)
 
     def add_psys(self, origin: Vec3, style: str = "fire2") -> Archetype:
@@ -1031,6 +1043,7 @@ class WireProject:
         scale: Vec3 = (1.0, 1.0, 1.0),
         collision: str = "bbox",
         cast_shadows: bool = True,
+        receive_sky_light: bool = False,
         material: Optional[str] = None,
     ) -> Archetype:
         """Place a static 3D environment model (.obj under artwork/models/static/).
@@ -1045,10 +1058,34 @@ class WireProject:
             ("VEC3D", "scale", f"{scale[0]:.3f} {scale[1]:.3f} {scale[2]:.3f}"),
             ("STRING", "collision", collision),
             ("INT", "cast_shadows", "1" if cast_shadows else "0"),
+            ("INT", "receive_sky_light", "1" if receive_sky_light else "0"),
         ]
         if material:
             pairs.append(("STRING", "material", material))
         return self.add_archetype("static_mesh", origin, pairs)
+
+    def add_sky_mesh(
+        self,
+        model: str,
+        origin: Vec3 = (0.0, 0.0, 0.0),
+        angles: Vec3 = (0.0, 0.0, 0.0),
+        scale: Vec3 = (1.0, 1.0, 1.0),
+        material: Optional[str] = None,
+    ) -> Archetype:
+        """Place a distant 3D skybox backdrop model (.obj under artwork/models/static/).
+
+        Rendered after the skybox cube and before sky_mask/world geometry with its
+        own depth pass, giving full 3D parallax for distant crater mountains & ridges
+        outside the playable BSP hull.
+        """
+        pairs = [
+            ("STRING", "model", model),
+            ("VEC3D", "angles", f"{angles[0]:.3f} {angles[1]:.3f} {angles[2]:.3f}"),
+            ("VEC3D", "scale", f"{scale[0]:.3f} {scale[1]:.3f} {scale[2]:.3f}"),
+        ]
+        if material:
+            pairs.append(("STRING", "material", material))
+        return self.add_archetype("sky_mesh", origin, pairs)
 
     # ------------------------------------------------------------------
     # Curved Surface (csurf) builders
