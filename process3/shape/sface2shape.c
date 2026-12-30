@@ -81,12 +81,20 @@ hobj_t * SFace2Shape( hobj_t *sface, hmanager_t *tdhm, hmanager_t *txhm, hobj_t 
 		Error( "missing key 'ident'\n" );
 
 	//
-	// remove sky sfaces and meshtile-claimed sfaces
+	// emit depth-only sky_mask shapes for sky faces (occludes geometry behind skybox!)
 	//
 	if ( strstr( pair->value, "sky" ) )
 	{
-		// fixme: destroy 'shape' and 'polygon'
-		return NULL;
+		hpair_t *tp = FindHPair( shape, "tess_name" );
+		if ( tp )
+		{
+			RemoveHPair( shape, tp );
+			FreeHPair( tp );
+		}
+		InsertHPair( shape, NewHPair2( "string", "tess_name", "sky_mask" ) );
+		RemoveAndDestroyAllHPairsOfKey( polygon, "texdef" );
+		InsertClass( shape, polygon );
+		return shape;
 	}
 
 	if ( mtobj && FindClass( mtobj, pair->value ) )

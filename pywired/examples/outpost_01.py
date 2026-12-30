@@ -442,6 +442,42 @@ def build_outpost_01() -> WireProject:
     proj.add_prism([(-144, 640), (-48, 672), (-80, 704), (-160, 696)], -16, 36, tex=ROCK_DARK, top_tex=ROCK_LIGHT)
 
     # =========================================================================
+    # STATIC ENVIRONMENT MODELS (.obj -> glmesh + shadow casting + vertex lighting)
+    # =========================================================================
+    # 1) Stone coping ledge (z in [692, 704]) + four connected slotted steel
+    #    fence1 panels spanning the entire 320-unit north crater rim parapet
+    #    (x in [-160, 160], y = 48, z = 698 — strictly in front of the z=704 sky mask!)
+    proj.add_box((-160, -16, 692), (160, 48, 704), tex=ROCK_DARK, face_tex={"+y": ROCK_LIGHT})
+    for fx in (-120, -40, 40, 120):
+        proj.add_static_mesh(
+            "models/static/fence1.obj",
+            origin=(fx, 48, 698),
+            angles=(0, 0, 0),
+            scale=(80, 56, 56),
+            collision="bbox",
+            cast_shadows=True,
+        )
+
+    # 2) S4 Nukage Vault: industrial fence1 screens on concrete landings overlooking
+    #    the glowing green slime channel!
+    proj.add_static_mesh(
+        "models/static/fence1.obj",
+        origin=(-372, 0, -60),
+        angles=(0, 0, 0),
+        scale=(96, 56, 48),
+        collision="bbox",
+        cast_shadows=True,
+    )
+    proj.add_static_mesh(
+        "models/static/fence1.obj",
+        origin=(-376, 0, 524),
+        angles=(0, 0, 0),
+        scale=(96, 56, 48),
+        collision="bbox",
+        cast_shadows=True,
+    )
+
+    # =========================================================================
     # DOORS (Solid sliding bulkheads!)
     # =========================================================================
     # 1) S2 -> S3 sliding steel door (in S2 north wall z=192..224, x=528..608)
@@ -498,10 +534,10 @@ def build_outpost_01() -> WireProject:
     # --- S2 Crooked Tech Corridor Lighting ---
     proj.add_light((368, 112, 8), value=115, color=(0.82, 0.88, 0.96))
     proj.add_light((584, 88, 104), value=155, color=(0.25, 0.55, 1.0))  # Cobalt console glow
-    proj.add_light((480, 120, 144), value=95, color=(0.95, 0.82, 0.65))  # Dim warm corridor pool
+    proj.add_light((480, 120, 144), value=105, color=(0.95, 0.82, 0.65), style="neon_broken")  # Sputtering corridor fluorescent!
 
     # --- S3 Shadowed Pump Chamber Lighting (crimson industrial contrast + cold west window!) ---
-    proj.add_light((584, 104, 336), value=185, color=(1.0, 0.24, 0.18))  # Crimson maintenance light!
+    proj.add_light((584, 104, 336), value=190, color=(1.0, 0.24, 0.18), style="pulse_soft")  # Solemn crimson maintenance pulse!
     proj.add_light((472, 136, 488), value=130, color=(0.95, 0.78, 0.52))  # Warm keycard dais pool
     proj.add_spotlight((296, 136, 400), direction=(0.78, -0.62, 0.0), value=220, angle=58, falloff=0.7, color=(0.76, 0.86, 1.0))
 
@@ -518,7 +554,7 @@ def build_outpost_01() -> WireProject:
     proj.add_light((-160, 224, 320), value=260, color=(0.75, 0.84, 0.96))
     proj.add_light((160, 224, 544), value=260, color=(0.75, 0.84, 0.96))
     # Eerie luminous cold-cyan glow directly around the courtyard Relic on the dais!
-    proj.add_light((0, 56, 448), value=160, color=(0.35, 0.78, 1.0))
+    proj.add_light((0, 56, 448), value=165, color=(0.35, 0.78, 1.0), style="pulse_soft")
 
     # --- Pickups (placed with visual storytelling & foreshadowing!) ---
     # The iconic "Soul Sphere in E1M2's courtyard" sightline: glowing Megahealth hovering over the dais!

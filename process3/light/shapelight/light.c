@@ -782,6 +782,301 @@ hmanager_t * ReadPlaneClass( char *name )
 }
 
 
+/*
+  ==================================================
+  Static Environment Models (shadow registration &
+  per-vertex baked lighting into _glmesh_meshtile.bin)
+
+  ==================================================
+*/
+static unsigned char * LoadStaticMeshBinary( const char *path, size_t *out_size )
+{
+	FILE		*fp;
+	long		sz;
+	unsigned char	*buf;
+
+	*out_size = 0;
+	fp = fopen( path, "rb" );
+	if ( !fp )
+		return NULL;
+	fseek( fp, 0, SEEK_END );
+	sz = ftell( fp );
+	fseek( fp, 0, SEEK_SET );
+	if ( sz <= 0 )
+	{
+		fclose( fp );
+		return NULL;
+	}
+	buf = (unsigned char *)malloc( (size_t)sz );
+	if ( !buf )
+		Error( "out of memory loading '%s' (%ld bytes)\n", path, sz );
+	if ( fread( buf, 1, (size_t)sz, fp ) != (size_t)sz )
+		Error( "short read on '%s'\n", path );
+	fclose( fp );
+	*out_size = (size_t)sz;
+	return buf;
+}
+
+static int RegisterStaticMeshShadowCasters( hmanager_t *shapehm, unsigned char *glmesh_buf, size_t glmesh_size )
+{
+	hobj_search_iterator_t	iter;
+	hobj_t			*shape, *glmesh;
+	hpair_t			*pair;
+	int			count = 0, total_tris = 0;
+
+	StaticMesh_ClearShadowMeshes();
+	if ( !glmesh_buf || glmesh_size == 0 )
+		return 0;
+
+	InitClassSearchIterator( &iter, HManagerGetRootClass( shapehm ), "shape" );
+	for ( ; ( shape = SearchGetNextClass( &iter ) ); )
+	{
+		int	cast_shadows = 1;
+		int	ofs_v = 0, num_v = 0;
+		vec3d_t	bmin, bmax;
+
+		pair = FindHPair( shape, "tess_name" );
+		if ( !pair || strcmp( pair->value, "static_mesh" ) )
+			continue;
+
+		if ( (pair = FindHPair( shape, "cast_shadows" )) )
+			HPairCastToInt_safe( &cast_shadows, pair );
+		if ( !cast_shadows )
+			continue;
+
+		glmesh = FindClassType( shape, "glmesh" );
+		if ( !glmesh )
+			continue;
+
+		EasyFindInt( &ofs_v, glmesh, "ofs_vertex" );
+		EasyFindInt( &num_v, glmesh, "num_vertex" );
+		if ( num_v < 3 || (size_t)ofs_v + (size_t)num_v * sizeof( vec3d_t ) > glmesh_size )
+			continue;
+
+		if ( FindHPair( shape, "min" ) && FindHPair( shape, "max" ) )
+		{
+			EasyFindVec3d( bmin, shape, "min" );
+			EasyFindVec3d( bmax, shape, "max" );
+		}
+		else
+		{
+			int i;
+			vec3d_t *verts = (vec3d_t *)(glmesh_buf + ofs_v);
+			Vec3dInitBB( bmin, bmax, 999999.9 );
+			for ( i = 0; i < num_v; i++ )
+				Vec3dAddToBB( bmin, bmax, verts[i] );
+		}
+
+		StaticMesh_AddShadowMesh( (vec3d_t *)(glmesh_buf + ofs_v), num_v / 3, bmin, bmax );
+		total_tris += num_v / 3;
+		count++;
+	}
+
+	if ( count > 0 )
+		printf( " registered %d static_mesh shadow casters (%d triangles)\n", count, total_tris );
+	return count;
+}
+
+static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned char *glmesh_buf, size_t glmesh_size )
+{
+	hobj_search_iterator_t	iter, liter;
+	hobj_t			*shape, *glmesh, *light, *sector;
+	hpair_t			*pair;
+	vec3d_t			ambient = { 0.08f, 0.09f, 0.11f };
+	int			mesh_count = 0, vert_count = 0;
+
+	if ( !glmesh_buf || glmesh_size == 0 )
+		return 0;
+
+	// Use sector ambient from ats.hobj if present (gives static models same shadow floor as BSP lightmaps)
+	InitClassSearchIterator( &liter, HManagerGetRootClass( athm ), "sector" );
+	if ( (sector = SearchGetNextClass( &liter )) )
+	{
+		if ( (pair = FindHPair( sector, "ambient" )) )
+		{
+			HPairCastToVec3d_safe( ambient, pair );
+			// Slight floor so unlit industrial metal silhouettes still read cleanly
+			if ( ambient[0] < 0.05f ) ambient[0] = 0.05f;
+			if ( ambient[1] < 0.05f ) ambient[1] = 0.05f;
+			if ( ambient[2] < 0.06f ) ambient[2] = 0.06f;
+		}
+	}
+
+	InitClassSearchIterator( &iter, HManagerGetRootClass( shapehm ), "shape" );
+	for ( ; ( shape = SearchGetNextClass( &iter ) ); )
+	{
+		int		ofs_v, num_v, ofs_n, num_n, ofs_c, num_c, i;
+		vec3d_t		*verts, *norms, *cols;
+		vec3d_t		bmin, bmax;
+
+		pair = FindHPair( shape, "tess_name" );
+		if ( !pair || strcmp( pair->value, "static_mesh" ) )
+			continue;
+
+		glmesh = FindClassType( shape, "glmesh" );
+		if ( !glmesh )
+			continue;
+
+		EasyFindInt( &ofs_v, glmesh, "ofs_vertex" );
+		EasyFindInt( &num_v, glmesh, "num_vertex" );
+		EasyFindInt( &ofs_n, glmesh, "ofs_normal" );
+		EasyFindInt( &num_n, glmesh, "num_normal" );
+		EasyFindInt( &ofs_c, glmesh, "ofs_color" );
+		EasyFindInt( &num_c, glmesh, "num_color" );
+
+		if ( num_v <= 0 || num_n != num_v || num_c != num_v )
+			continue;
+		if ( (size_t)ofs_v + (size_t)num_v * sizeof( vec3d_t ) > glmesh_size ||
+		     (size_t)ofs_n + (size_t)num_n * sizeof( vec3d_t ) > glmesh_size ||
+		     (size_t)ofs_c + (size_t)num_c * sizeof( vec3d_t ) > glmesh_size )
+			continue;
+
+		verts = (vec3d_t *)(glmesh_buf + ofs_v);
+		norms = (vec3d_t *)(glmesh_buf + ofs_n);
+		cols  = (vec3d_t *)(glmesh_buf + ofs_c);
+
+		Vec3dInitBB( bmin, bmax, 999999.9 );
+		for ( i = 0; i < num_v; i++ )
+		{
+			fp_t hemi = 0.025f * ( 0.5f + 0.5f * norms[i][1] );
+			cols[i][0] = ambient[0] + hemi;
+			cols[i][1] = ambient[1] + hemi;
+			cols[i][2] = ambient[2] + hemi * 1.15f;
+			Vec3dAddToBB( bmin, bmax, verts[i] );
+		}
+
+		// Accumulate point lights
+		InitClassSearchIterator( &liter, HManagerGetRootClass( athm ), "light" );
+		for ( ; ( light = SearchGetNextClass( &liter ) ); )
+		{
+			vec3d_t	lorg, lcol;
+			fp_t	lval, lval2, maxdist;
+
+			if ( !(pair = FindHPair( light, "origin" )) ) continue;
+			HPairCastToVec3d_safe( lorg, pair );
+			if ( !(pair = FindHPair( light, "color" )) ) continue;
+			HPairCastToVec3d_safe( lcol, pair );
+			if ( !(pair = FindHPair( light, "value" )) ) continue;
+			HPairCastToFloat( &lval, pair );
+
+			lval2 = lval * lval;
+			maxdist = sqrt( lval2 / 0.02f );
+			if ( lorg[0] + maxdist < bmin[0] || lorg[0] - maxdist > bmax[0] ||
+			     lorg[1] + maxdist < bmin[1] || lorg[1] - maxdist > bmax[1] ||
+			     lorg[2] + maxdist < bmin[2] || lorg[2] - maxdist > bmax[2] )
+				continue;
+
+			for ( i = 0; i < num_v; i++ )
+			{
+				vec3d_t	v, ldir, trace_from;
+				fp_t	len, ndotl, b;
+				node_t	*leaf;
+
+				Vec3dSub( v, lorg, verts[i] );
+				len = Vec3dLen( v );
+				if ( len < 0.5f || len > maxdist )
+					continue;
+				Vec3dScale( ldir, 1.0f / len, v );
+				ndotl = Vec3dDotProduct( norms[i], ldir );
+				if ( ndotl <= 0.0f )
+					continue;
+
+				Vec3dMA( trace_from, 1.5f, norms[i], verts[i] );
+				leaf = FindLeafForPoint( trace_from );
+				if ( leaf && leaf->type == NodeType_solid )
+				{
+					// Vertex sits flush against a wall/floor: nudge toward light
+					Vec3dMA( trace_from, 2.0f, ldir, verts[i] );
+				}
+				if ( TraceLine( trace_from, lorg ) )
+					continue;
+
+				b = ( lval2 / ( len * len ) ) * ndotl;
+				if ( b > 1.0f ) b = 1.0f;
+				cols[i][0] += lcol[0] * b;
+				cols[i][1] += lcol[1] * b;
+				cols[i][2] += lcol[2] * b;
+			}
+		}
+
+		// Accumulate spotlights
+		InitClassSearchIterator( &liter, HManagerGetRootClass( athm ), "spotlight" );
+		for ( ; ( light = SearchGetNextClass( &liter ) ); )
+		{
+			vec3d_t	lorg, lcol, sdir;
+			fp_t	lval, lval2, maxdist, sangle, cos_half;
+
+			if ( !(pair = FindHPair( light, "origin" )) ) continue;
+			HPairCastToVec3d_safe( lorg, pair );
+			if ( !(pair = FindHPair( light, "color" )) ) continue;
+			HPairCastToVec3d_safe( lcol, pair );
+			if ( !(pair = FindHPair( light, "value" )) ) continue;
+			HPairCastToFloat( &lval, pair );
+			if ( !(pair = FindHPair( light, "angle" )) ) continue;
+			HPairCastToFloat_safe( &sangle, pair );
+			if ( !(pair = FindHPair( light, "direction" )) ) continue;
+			HPairCastToVec3d_safe( sdir, pair );
+			Vec3dUnify( sdir );
+
+			cos_half = cos( (sangle * 0.5f) / 180.0f * M_PI );
+			lval2 = lval * lval;
+			maxdist = sqrt( lval2 / 0.02f );
+			if ( lorg[0] + maxdist < bmin[0] || lorg[0] - maxdist > bmax[0] ||
+			     lorg[1] + maxdist < bmin[1] || lorg[1] - maxdist > bmax[1] ||
+			     lorg[2] + maxdist < bmin[2] || lorg[2] - maxdist > bmax[2] )
+				continue;
+
+			for ( i = 0; i < num_v; i++ )
+			{
+				vec3d_t	v, ldir, ray, trace_from;
+				fp_t	len, ndotl, b;
+				node_t	*leaf;
+
+				Vec3dSub( v, verts[i], lorg );
+				len = Vec3dLen( v );
+				if ( len < 0.5f || len > maxdist )
+					continue;
+				Vec3dScale( ray, 1.0f / len, v );
+				if ( Vec3dDotProduct( sdir, ray ) < cos_half )
+					continue;
+
+				Vec3dFlip( ldir, ray );
+				ndotl = Vec3dDotProduct( norms[i], ldir );
+				if ( ndotl <= 0.0f )
+					continue;
+
+				Vec3dMA( trace_from, 1.5f, norms[i], verts[i] );
+				leaf = FindLeafForPoint( trace_from );
+				if ( leaf && leaf->type == NodeType_solid )
+					Vec3dMA( trace_from, 2.0f, ldir, verts[i] );
+				if ( TraceLine( trace_from, lorg ) )
+					continue;
+
+				b = ( lval2 / ( len * len ) ) * ndotl;
+				if ( b > 1.0f ) b = 1.0f;
+				cols[i][0] += lcol[0] * b;
+				cols[i][1] += lcol[1] * b;
+				cols[i][2] += lcol[2] * b;
+			}
+		}
+
+		for ( i = 0; i < num_v; i++ )
+		{
+			if ( cols[i][0] > 1.0f ) cols[i][0] = 1.0f;
+			if ( cols[i][1] > 1.0f ) cols[i][1] = 1.0f;
+			if ( cols[i][2] > 1.0f ) cols[i][2] = 1.0f;
+		}
+
+		mesh_count++;
+		vert_count += num_v;
+	}
+
+	if ( mesh_count > 0 )
+		printf( " baked vertex lighting for %d static_mesh shapes (%d vertices)\n", mesh_count, vert_count );
+	return mesh_count;
+}
+
+
 int main( int argc, char *argv[] )
 {
 	// common
@@ -808,6 +1103,9 @@ int main( int argc, char *argv[] )
 	FILE		*h;
 
 	hobj_t		*light_source_root;
+	unsigned char	*glmesh_buf = NULL;
+	size_t		glmesh_size = 0;
+	int		num_static_lit = 0;
 	
 	
 	MicroProfile_begin();
@@ -905,6 +1203,13 @@ int main( int argc, char *argv[] )
 
 
 	CompileNodeClass( nodehm, planehm );
+
+	// Register static_mesh shadow casters from _glmesh_meshtile.bin before BSP lightmap tracing
+	glmesh_buf = LoadStaticMeshBinary( "_glmesh_meshtile.bin", &glmesh_size );
+	if ( glmesh_buf )
+	{
+		RegisterStaticMeshShadowCasters( shapehm, glmesh_buf, glmesh_size );
+	}
 	
 	facelist = BuildPolygonLightList( shapehm, planehm );
 	bsurfacelist = BuildSurfaceLightList( shapehm );
@@ -947,6 +1252,20 @@ int main( int argc, char *argv[] )
 //	BuildLightmaps_curved_surface( bsurfacelist );      
 	
 	Lightmap_End();
+
+	if ( glmesh_buf )
+	{
+		num_static_lit = LightStaticMeshes( athm, shapehm, glmesh_buf, glmesh_size );
+		if ( num_static_lit > 0 )
+		{
+			h = fopen( "_glmesh_meshtile.bin", "wb" );
+			if ( !h )
+				Error( "can't write updated '_glmesh_meshtile.bin'\n" );
+			fwrite( glmesh_buf, 1, glmesh_size, h );
+			fclose( h );
+		}
+		free( glmesh_buf );
+	}
 
 	h = fopen( out_shape_name, "w" );                               
 	if ( !h )                                                       

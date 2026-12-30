@@ -156,7 +156,7 @@ echo $?
 csg2 -i _bspbrush_c5.hobj -o _bspbrush_c5.hobj --no-csg --save-with-polygons
 echo $?
 
-meshtile1 -i _bspbrush_c5.hobj -ipoly _polymerge_poly.hobj -o _shape_meshtile.hobj -obin _glmesh_meshtile.bin -td _texdef.hobj -tx _texture.hobj -path `cdbget -s -k project/base` -pl _plane.hobj -tm `cdbget -s -k light/texture`	
+meshtile1 -i _bspbrush_c5.hobj -ipoly _polymerge_poly.hobj -iat ats.hobj -o _shape_meshtile.hobj -obin _glmesh_meshtile.bin -td _texdef.hobj -tx _texture.hobj -path `cdbget -s -k project/base` -pl _plane.hobj -tm `cdbget -s -k light/texture`	
 echo $?
 
 # build initial shapes (skipping faces handled by meshtile1)

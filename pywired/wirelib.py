@@ -980,6 +980,7 @@ class WireProject:
         angle: float = 45.0,
         falloff: float = 0.8,
         color: Vec3 = (1.0, 0.9, 0.8),
+        style: str = "default",
     ) -> Archetype:
         return self.add_archetype(
             "spotlight",
@@ -990,6 +991,7 @@ class WireProject:
                 ("FLOAT", "angle", f"{angle:.2f}"),
                 ("FLOAT", "falloff", f"{falloff:.3f}"),
                 ("VEC3D", "color", f"{color[0]:.3f} {color[1]:.3f} {color[2]:.3f}"),
+                ("STRING", "style", style),
             ],
         )
 
@@ -1020,6 +1022,33 @@ class WireProject:
 
     def add_psys(self, origin: Vec3, style: str = "fire2") -> Archetype:
         return self.add_archetype("psys", origin, [("STRING", "style", style)])
+
+    def add_static_mesh(
+        self,
+        model: str,
+        origin: Vec3,
+        angles: Vec3 = (0.0, 0.0, 0.0),
+        scale: Vec3 = (1.0, 1.0, 1.0),
+        collision: str = "bbox",
+        cast_shadows: bool = True,
+        material: Optional[str] = None,
+    ) -> Archetype:
+        """Place a static 3D environment model (.obj under artwork/models/static/).
+
+        Compiled by meshtile1 into _glmesh_meshtile.bin, vertex-lit (and optional
+        shadow-casting) by shapelight, rendered via the shape/shader PVS pipeline,
+        and added to blockmap according to `collision` ('none', 'bbox', 'tri_prism').
+        """
+        pairs = [
+            ("STRING", "model", model),
+            ("VEC3D", "angles", f"{angles[0]:.3f} {angles[1]:.3f} {angles[2]:.3f}"),
+            ("VEC3D", "scale", f"{scale[0]:.3f} {scale[1]:.3f} {scale[2]:.3f}"),
+            ("STRING", "collision", collision),
+            ("INT", "cast_shadows", "1" if cast_shadows else "0"),
+        ]
+        if material:
+            pairs.append(("STRING", "material", material))
+        return self.add_archetype("static_mesh", origin, pairs)
 
     # ------------------------------------------------------------------
     # Curved Surface (csurf) builders

@@ -410,13 +410,141 @@ __asm__ __volatile__ ( "nop\n" : : : "st", "st(1)", "st(2)", "st(3)", "st(4)", "
 
 #endif // USE_3DNOW
 
-bool_t TraceLine( vec3d_t from, vec3d_t to )
+#define MAX_SHADOW_MESHES	( 512 )
+
+typedef struct shadow_mesh_s
+{
+	vec3d_t		*verts;
+	int		num_tris;
+	vec3d_t		min, max;
+} shadow_mesh_t;
+
+static int		shadow_mesh_num = 0;
+static shadow_mesh_t	shadow_meshes[MAX_SHADOW_MESHES];
+
+void StaticMesh_ClearShadowMeshes( void )
+{
+	shadow_mesh_num = 0;
+}
+
+void StaticMesh_AddShadowMesh( vec3d_t *verts, int num_tris, vec3d_t bmin, vec3d_t bmax )
+{
+	if ( !verts || num_tris <= 0 )
+		return;
+	if ( shadow_mesh_num >= MAX_SHADOW_MESHES )
+		Error( "reached MAX_SHADOW_MESHES (%d)\n", MAX_SHADOW_MESHES );
+
+	shadow_meshes[shadow_mesh_num].verts = verts;
+	shadow_meshes[shadow_mesh_num].num_tris = num_tris;
+	Vec3dCopy( shadow_meshes[shadow_mesh_num].min, bmin );
+	Vec3dCopy( shadow_meshes[shadow_mesh_num].max, bmax );
+	shadow_mesh_num++;
+}
+
+static bool_t SegmentHitsAABB( vec3d_t from, vec3d_t dir, vec3d_t bmin, vec3d_t bmax )
+{
+	fp_t	tmin = 0.001f;
+	fp_t	tmax = 0.999f;
+	int	i;
+
+	for ( i = 0; i < 3; i++ )
+	{
+		if ( fabs( dir[i] ) < 1e-8f )
+		{
+			if ( from[i] < bmin[i] || from[i] > bmax[i] )
+				return false;
+		}
+		else
+		{
+			fp_t	invd = 1.0f / dir[i];
+			fp_t	t1 = ( bmin[i] - from[i] ) * invd;
+			fp_t	t2 = ( bmax[i] - from[i] ) * invd;
+			if ( t1 > t2 )
+			{
+				fp_t tmp = t1;
+				t1 = t2;
+				t2 = tmp;
+			}
+			if ( t1 > tmin ) tmin = t1;
+			if ( t2 < tmax ) tmax = t2;
+			if ( tmin > tmax )
+				return false;
+		}
+	}
+	return true;
+}
+
+static bool_t SegmentHitsTri( vec3d_t orig, vec3d_t dir, vec3d_t v0, vec3d_t v1, vec3d_t v2 )
+{
+	vec3d_t	e1, e2, pvec, tvec, qvec;
+	fp_t	det, inv_det, u, v, t;
+
+	Vec3dSub( e1, v1, v0 );
+	Vec3dSub( e2, v2, v0 );
+	Vec3dCrossProduct( pvec, dir, e2 );
+	det = Vec3dDotProduct( e1, pvec );
+	if ( fabs( det ) < 1e-7f )
+		return false;
+
+	inv_det = 1.0f / det;
+	Vec3dSub( tvec, orig, v0 );
+	u = Vec3dDotProduct( tvec, pvec ) * inv_det;
+	if ( u < 0.0f || u > 1.0f )
+		return false;
+
+	Vec3dCrossProduct( qvec, tvec, e1 );
+	v = Vec3dDotProduct( dir, qvec ) * inv_det;
+	if ( v < 0.0f || u + v > 1.0f )
+		return false;
+
+	t = Vec3dDotProduct( e2, qvec ) * inv_det;
+	return ( t > 0.002f && t < 0.998f );
+}
+
+bool_t TraceLine_StaticMeshes( vec3d_t from, vec3d_t to )
+{
+	int	m, t;
+	vec3d_t	dir;
+
+	if ( shadow_mesh_num <= 0 )
+		return false;
+
+	Vec3dSub( dir, to, from );
+
+	for ( m = 0; m < shadow_mesh_num; m++ )
+	{
+		shadow_mesh_t	*sm = &shadow_meshes[m];
+		vec3d_t		*v;
+
+		if ( !SegmentHitsAABB( from, dir, sm->min, sm->max ) )
+			continue;
+
+		v = sm->verts;
+		for ( t = 0; t < sm->num_tris; t++, v += 3 )
+		{
+			if ( SegmentHitsTri( from, dir, v[0], v[1], v[2] ) )
+				return true;
+		}
+	}
+	return false;
+}
+
+bool_t TraceLineBSPOnly( vec3d_t from, vec3d_t to )
 {
 #ifdef USE_3DNOW	
 	return TraceLineRecursive_3dnow( 0, from, to );
 #else
 	return TraceLineRecursive( 0, from, to );
 #endif
+}
+
+bool_t TraceLine( vec3d_t from, vec3d_t to )
+{
+	if ( TraceLineBSPOnly( from, to ) )
+		return true;
+	if ( shadow_mesh_num > 0 && TraceLine_StaticMeshes( from, to ) )
+		return true;
+	return false;
 }
 
 node_t * FindLeafForPoint( vec3d_t pos )

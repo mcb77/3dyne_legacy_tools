@@ -1457,10 +1457,391 @@ static void ProcessMeshTileSurface(
 	*num_total_tris += U_ListLength( base_tile_mesh );
 }
 
+/*
+  ==================================================
+  Static Environment Models (Wavefront .obj -> glmesh)
+
+  ==================================================
+*/
+#define SM_MAX_VERTS	( 65536 )
+#define SM_MAX_TRIS	( 32768 )
+#define SM_MAX_GROUPS	( 32 )
+
+typedef struct sm_tri_s
+{
+	vec3d_t		pos[3];
+	vec3d_t		norm[3];
+	vec2d_t		uv[3];
+	int		group;
+} sm_tri_t;
+
+static void SM_TransformPoint( vec3d_t out, vec3d_t in, vec3d_t scale, vec3d_t angles_deg, vec3d_t origin )
+{
+	fp_t	sx = in[0] * scale[0];
+	fp_t	sy = in[1] * scale[1];
+	fp_t	sz = in[2] * scale[2];
+
+	fp_t	pitch = angles_deg[0] * (M_PI / 180.0);
+	fp_t	yaw   = angles_deg[1] * (M_PI / 180.0);
+	fp_t	roll  = angles_deg[2] * (M_PI / 180.0);
+
+	fp_t	cp = cos( pitch ), sp = sin( pitch );
+	fp_t	cy = cos( yaw ),   syw = sin( yaw );
+	fp_t	cr = cos( roll ),  sr = sin( roll );
+
+	// Roll (Z), Pitch (X), Yaw (Y)
+	fp_t	x1 = sx * cr - sy * sr;
+	fp_t	y1 = sx * sr + sy * cr;
+	fp_t	z1 = sz;
+
+	fp_t	x2 = x1;
+	fp_t	y2 = y1 * cp - z1 * sp;
+	fp_t	z2 = y1 * sp + z1 * cp;
+
+	fp_t	x3 =  x2 * cy + z2 * syw;
+	fp_t	y3 =  y2;
+	fp_t	z3 = -x2 * syw + z2 * cy;
+
+	out[0] = x3 + origin[0];
+	out[1] = y3 + origin[1];
+	out[2] = z3 + origin[2];
+}
+
+static void SM_TransformNormal( vec3d_t out, vec3d_t in, vec3d_t scale, vec3d_t angles_deg )
+{
+	fp_t	sx = (fabs(scale[0]) > 1e-6) ? (in[0] / scale[0]) : in[0];
+	fp_t	sy = (fabs(scale[1]) > 1e-6) ? (in[1] / scale[1]) : in[1];
+	fp_t	sz = (fabs(scale[2]) > 1e-6) ? (in[2] / scale[2]) : in[2];
+	vec3d_t	tmp = { sx, sy, sz };
+	vec3d_t	zero = { 0, 0, 0 };
+	vec3d_t	unit = { 1, 1, 1 };
+	fp_t	len;
+
+	SM_TransformPoint( out, tmp, unit, angles_deg, zero );
+	len = Vec3dLen( out );
+	if ( len > 1e-6 )
+		Vec3dScale( out, 1.0 / len, out );
+	else
+		Vec3dInit( out, 0.0, 1.0, 0.0 );
+}
+
+static void SM_ParseFaceToken( const char *tok, int *iv, int *ivt, int *ivn )
+{
+	const char *s1, *s2;
+	*iv = *ivt = *ivn = 0;
+	*iv = atoi( tok );
+	s1 = strchr( tok, '/' );
+	if ( !s1 )
+		return;
+	if ( *(s1 + 1) != '/' && *(s1 + 1) != '\0' )
+		*ivt = atoi( s1 + 1 );
+	s2 = strchr( s1 + 1, '/' );
+	if ( s2 && *(s2 + 1) != '\0' )
+		*ivn = atoi( s2 + 1 );
+}
+
+static int SM_AllocBytes( int bytes )
+{
+	int	ofs;
+	// 4-byte align
+	glmesh_ofs = (glmesh_ofs + 3) & ~3;
+	ofs = glmesh_ofs;
+	if ( glmesh_ofs + bytes >= (int)sizeof( glmesh_base ) )
+		Error( "glmesh_base overflow (%d bytes)\n", glmesh_ofs + bytes );
+	glmesh_ofs += bytes;
+	return ofs;
+}
+
+static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *shape_root, int *num_total_tris )
+{
+	hobj_search_iterator_t	iter;
+	hobj_t			*at;
+	int			num_shapes = 0;
+
+	vec3d_t		*v_buf = (vec3d_t *)malloc( sizeof( vec3d_t ) * SM_MAX_VERTS );
+	vec2d_t		*vt_buf = (vec2d_t *)malloc( sizeof( vec2d_t ) * SM_MAX_VERTS );
+	vec3d_t		*vn_buf = (vec3d_t *)malloc( sizeof( vec3d_t ) * SM_MAX_VERTS );
+	sm_tri_t	*t_buf = (sm_tri_t *)malloc( sizeof( sm_tri_t ) * SM_MAX_TRIS );
+
+	if ( !v_buf || !vt_buf || !vn_buf || !t_buf )
+		Error( "out of memory for static_mesh loader\n" );
+
+	InitClassSearchIterator( &iter, at_root, "static_mesh" );
+	for ( ; ( at = SearchGetNextClass( &iter ) ) ; )
+	{
+		hpair_t		*pair;
+		vec3d_t		origin = { 0, 0, 0 };
+		vec3d_t		angles = { 0, 0, 0 };
+		vec3d_t		scale = { 1, 1, 1 };
+		char		model_path[512];
+		char		collision[64] = "bbox";
+		char		mat_override[128] = "";
+		int		cast_shadows = 1;
+
+		char		group_mtls[SM_MAX_GROUPS][128];
+		int		num_groups = 0;
+		int		cur_group = 0;
+		int		nv = 0, nvt = 0, nvn = 0, nt = 0;
+
+		FILE		*fp;
+		char		line[1024];
+		int		g;
+
+		pair = FindHPair( at, "model" );
+		if ( !pair )
+			Error( "static_mesh '%s' missing 'model'\n", at->name );
+		sprintf( model_path, "%s/%s", path_name, pair->value );
+
+		if ( (pair = FindHPair( at, "origin" )) )
+			HPairCastToVec3d_safe( origin, pair );
+		if ( (pair = FindHPair( at, "angles" )) )
+			HPairCastToVec3d_safe( angles, pair );
+		if ( (pair = FindHPair( at, "scale" )) )
+			HPairCastToVec3d_safe( scale, pair );
+		if ( (pair = FindHPair( at, "collision" )) )
+		{
+			strncpy( collision, pair->value, sizeof( collision ) - 1 );
+			collision[sizeof( collision ) - 1] = '\0';
+		}
+		if ( (pair = FindHPair( at, "cast_shadows" )) )
+			HPairCastToInt_safe( &cast_shadows, pair );
+		if ( (pair = FindHPair( at, "material" )) )
+		{
+			strncpy( mat_override, pair->value, sizeof( mat_override ) - 1 );
+			mat_override[sizeof( mat_override ) - 1] = '\0';
+		}
+
+		fp = fopen( model_path, "r" );
+		if ( !fp )
+			Error( "static_mesh '%s': can't open '%s'\n", at->name, model_path );
+
+		strcpy( group_mtls[0], mat_override[0] ? mat_override : "metal/metal11_3" );
+		num_groups = 1;
+		cur_group = 0;
+
+		while ( fgets( line, sizeof( line ), fp ) )
+		{
+			char	*s = line;
+			while ( *s == ' ' || *s == '\t' ) s++;
+
+			if ( s[0] == 'v' && s[1] == ' ' )
+			{
+				if ( nv < SM_MAX_VERTS )
+				{
+					sscanf( s + 2, "%f %f %f", &v_buf[nv][0], &v_buf[nv][1], &v_buf[nv][2] );
+					nv++;
+				}
+			}
+			else if ( s[0] == 'v' && s[1] == 't' && s[2] == ' ' )
+			{
+				if ( nvt < SM_MAX_VERTS )
+				{
+					sscanf( s + 3, "%f %f", &vt_buf[nvt][0], &vt_buf[nvt][1] );
+					nvt++;
+				}
+			}
+			else if ( s[0] == 'v' && s[1] == 'n' && s[2] == ' ' )
+			{
+				if ( nvn < SM_MAX_VERTS )
+				{
+					sscanf( s + 3, "%f %f %f", &vn_buf[nvn][0], &vn_buf[nvn][1], &vn_buf[nvn][2] );
+					nvn++;
+				}
+			}
+			else if ( !strncmp( s, "usemtl ", 7 ) )
+			{
+				char	mname[128];
+				if ( sscanf( s + 7, "%127s", mname ) == 1 )
+				{
+					const char *eff = mat_override[0] ? mat_override : mname;
+					int found = -1;
+					for ( g = 0; g < num_groups; g++ )
+					{
+						if ( !strcmp( group_mtls[g], eff ) )
+						{
+							found = g;
+							break;
+						}
+					}
+					if ( found >= 0 )
+						cur_group = found;
+					else if ( num_groups < SM_MAX_GROUPS )
+					{
+						cur_group = num_groups;
+						strcpy( group_mtls[num_groups++], eff );
+					}
+				}
+			}
+			else if ( s[0] == 'f' && s[1] == ' ' )
+			{
+				char	toks[16][64];
+				int	ntok = 0;
+				char	*p = s + 2;
+				int	k;
+
+				while ( *p && ntok < 16 )
+				{
+					int	tl = 0;
+					while ( *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' ) p++;
+					if ( !*p ) break;
+					while ( *p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && tl < 63 )
+						toks[ntok][tl++] = *p++;
+					toks[ntok][tl] = '\0';
+					ntok++;
+				}
+
+				for ( k = 1; k + 1 < ntok && nt < SM_MAX_TRIS; k++ )
+				{
+					int		idx[3] = { 0, k, k + 1 };
+					int		c;
+					sm_tri_t	*tr = &t_buf[nt];
+					bool_t		have_n = true;
+
+					tr->group = cur_group;
+					for ( c = 0; c < 3; c++ )
+					{
+						int	iv, ivt, ivn;
+						SM_ParseFaceToken( toks[idx[c]], &iv, &ivt, &ivn );
+						if ( iv < 0 ) iv = nv + iv + 1;
+						if ( ivt < 0 ) ivt = nvt + ivt + 1;
+						if ( ivn < 0 ) ivn = nvn + ivn + 1;
+
+						if ( iv < 1 || iv > nv )
+							Error( "static_mesh '%s': vertex index %d out of range\n", model_path, iv );
+						SM_TransformPoint( tr->pos[c], v_buf[iv - 1], scale, angles, origin );
+
+						if ( ivt >= 1 && ivt <= nvt )
+						{
+							tr->uv[c][0] = vt_buf[ivt - 1][0];
+							tr->uv[c][1] = vt_buf[ivt - 1][1];
+						}
+						else
+						{
+							tr->uv[c][0] = 0.0;
+							tr->uv[c][1] = 0.0;
+						}
+
+						if ( ivn >= 1 && ivn <= nvn )
+							SM_TransformNormal( tr->norm[c], vn_buf[ivn - 1], scale, angles );
+						else
+							have_n = false;
+					}
+
+					if ( !have_n )
+					{
+						vec3d_t	e1, e2, fn;
+						fp_t	fl;
+						Vec3dSub( e1, tr->pos[1], tr->pos[0] );
+						Vec3dSub( e2, tr->pos[2], tr->pos[0] );
+						Vec3dCrossProduct( fn, e1, e2 );
+						fl = Vec3dLen( fn );
+						if ( fl > 1e-6 ) Vec3dScale( fn, 1.0 / fl, fn );
+						else Vec3dInit( fn, 0.0, 1.0, 0.0 );
+						for ( c = 0; c < 3; c++ )
+							Vec3dCopy( tr->norm[c], fn );
+					}
+
+					nt++;
+				}
+			}
+		}
+		fclose( fp );
+
+		// Emit one static_mesh shape per non-empty material group
+		for ( g = 0; g < num_groups; g++ )
+		{
+			int		g_tris = 0, t, c, vi;
+			int		nverts, ofs_v, ofs_n, ofs_uv, ofs_col, ofs_vr, ofs_cmd;
+			vec3d_t		*out_v, *out_n, *out_col;
+			vec2d_t		*out_uv;
+			int		*out_vr, *out_cmd;
+			vec3d_t		bmin, bmax;
+			hobj_t		*shape, *glmesh;
+
+			for ( t = 0; t < nt; t++ )
+				if ( t_buf[t].group == g )
+					g_tris++;
+			if ( g_tris == 0 )
+				continue;
+
+			nverts = g_tris * 3;
+			ofs_v   = SM_AllocBytes( nverts * sizeof( vec3d_t ) );
+			ofs_n   = SM_AllocBytes( nverts * sizeof( vec3d_t ) );
+			ofs_uv  = SM_AllocBytes( nverts * sizeof( vec2d_t ) );
+			ofs_col = SM_AllocBytes( nverts * sizeof( vec3d_t ) );
+			ofs_vr  = SM_AllocBytes( nverts * sizeof( int ) );
+			ofs_cmd = SM_AllocBytes( 3 * sizeof( int ) );
+
+			out_v   = (vec3d_t *)&glmesh_base[ofs_v];
+			out_n   = (vec3d_t *)&glmesh_base[ofs_n];
+			out_uv  = (vec2d_t *)&glmesh_base[ofs_uv];
+			out_col = (vec3d_t *)&glmesh_base[ofs_col];
+			out_vr  = (int *)&glmesh_base[ofs_vr];
+			out_cmd = (int *)&glmesh_base[ofs_cmd];
+
+			Vec3dInitBB( bmin, bmax, 999999.9 );
+			vi = 0;
+			for ( t = 0; t < nt; t++ )
+			{
+				if ( t_buf[t].group != g )
+					continue;
+				for ( c = 0; c < 3; c++ )
+				{
+					Vec3dCopy( out_v[vi], t_buf[t].pos[c] );
+					Vec3dCopy( out_n[vi], t_buf[t].norm[c] );
+					out_uv[vi][0] = t_buf[t].uv[c][0];
+					out_uv[vi][1] = t_buf[t].uv[c][1];
+					Vec3dInit( out_col[vi], 1.0, 1.0, 1.0 );
+					out_vr[vi] = vi;
+					Vec3dAddToBB( bmin, bmax, out_v[vi] );
+					vi++;
+				}
+			}
+			out_cmd[0] = 1; // BE_CMD_TRIANGLES
+			out_cmd[1] = nverts;
+			out_cmd[2] = 0; // BE_CMD_END
+
+			shape = EasyNewClass( "shape" );
+			InsertHPair( shape, NewHPair2( "string", "tess_name", "static_mesh" ) );
+			InsertHPair( shape, NewHPair2( "string", "texture", group_mtls[g] ) );
+			InsertHPair( shape, NewHPair2( "string", "collision", collision ) );
+			EasyNewInt( shape, "cast_shadows", cast_shadows );
+			EasyNewVec3d( shape, "min", bmin );
+			EasyNewVec3d( shape, "max", bmax );
+
+			glmesh = EasyNewClass( "glmesh" );
+			EasyNewInt( glmesh, "ofs_vertex", ofs_v );
+			EasyNewInt( glmesh, "num_vertex", nverts );
+			EasyNewInt( glmesh, "ofs_normal", ofs_n );
+			EasyNewInt( glmesh, "num_normal", nverts );
+			EasyNewInt( glmesh, "ofs_uv", ofs_uv );
+			EasyNewInt( glmesh, "num_uv", nverts );
+			EasyNewInt( glmesh, "ofs_color", ofs_col );
+			EasyNewInt( glmesh, "num_color", nverts );
+			EasyNewInt( glmesh, "ofs_vref", ofs_vr );
+			EasyNewInt( glmesh, "num_vref", nverts );
+			EasyNewInt( glmesh, "ofs_cmd", ofs_cmd );
+			EasyNewInt( glmesh, "num_cmd", 3 );
+			InsertClass( shape, glmesh );
+
+			InsertClass( shape_root, shape );
+			*num_total_tris += g_tris;
+			num_shapes++;
+		}
+	}
+
+	free( v_buf );
+	free( vt_buf );
+	free( vn_buf );
+	free( t_buf );
+	return num_shapes;
+}
+
 int main( int argc, char *argv[] )
 {
 	char		*in_brush_name;
 	char		*in_poly_name;
+	char		*in_at_name;
 	char		*out_shape_name;
 	char		*out_glmesh_name;
 	char		*in_plane_name;
@@ -1471,6 +1852,7 @@ int main( int argc, char *argv[] )
 	
 	hobj_t		*brush_root = NULL;	
 	hobj_t		*poly_root = NULL;
+	hobj_t		*at_root = NULL;
 	hmanager_t	*plane_hm;
 	hmanager_t	*texdef_hm;
 	hmanager_t	*texture_hm;
@@ -1518,6 +1900,7 @@ int main( int argc, char *argv[] )
 
 	in_brush_name = GetCmdOpt2( "-i" );
 	in_poly_name = GetCmdOpt2( "-ipoly" );
+	in_at_name = GetCmdOpt2( "-iat" );
 	out_shape_name = GetCmdOpt2( "-o" );
 	out_glmesh_name = GetCmdOpt2( "-obin" );
 	in_plane_name = GetCmdOpt2( "-pl" );
@@ -1554,6 +1937,10 @@ int main( int argc, char *argv[] )
 		poly_root = ReadClassFile( in_poly_name );
 		if ( !poly_root )
 			Error( "can't read polygon class '%s'\n", in_poly_name );
+	}
+	if ( in_at_name )
+	{
+		at_root = ReadClassFile( in_at_name );
 	}
 
 	texdef_hm = NewHManagerLoadClass( in_texdef_name );
@@ -1661,6 +2048,15 @@ int main( int argc, char *argv[] )
 			num_poly_shapes++;
 		}
 		printf( " generated %d normal-brush meshtile shapes\n", num_poly_shapes );
+	}
+
+	//
+	// 3. Static environment models (static_mesh archetypes from ats.hobj)
+	//
+	if ( at_root )
+	{
+		int num_sm = ProcessStaticMeshes( at_root, path_name, shape_root, &num_total_tris );
+		printf( " generated %d static_mesh shapes\n", num_sm );
 	}
 
 	printf( " generated %d triangles\n", num_total_tris );
