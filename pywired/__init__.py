@@ -1,6 +1,15 @@
 """Python level authoring, inspection, and validation library for 3dyne wired2."""
 
 from .hobj import HObj, HPair, load_hobj, save_hobj
+from .sectors import (
+    EdgeSpec,
+    WallOpening,
+    add_angled_wall,
+    add_poly_sector,
+    add_polygon_slab,
+    offset_polygon_outward_xz,
+    triangulate_polygon_xz,
+)
 from .textures import TextureCatalog, TextureEntry
 from .wirelib import (
     BRUSH_DECO,
@@ -57,6 +66,13 @@ __all__ = [
     "Opening",
     "ValidationReport",
     "WireProject",
+    "EdgeSpec",
+    "WallOpening",
+    "add_angled_wall",
+    "add_poly_sector",
+    "add_polygon_slab",
+    "offset_polygon_outward_xz",
+    "triangulate_polygon_xz",
     "default_artwork_dir",
     "default_cdb_path",
     "default_wired_bin",

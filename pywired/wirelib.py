@@ -1000,17 +1000,23 @@ class WireProject:
         ambient: Vec3 = (0.15, 0.15, 0.15),
         fog: Vec3 = (0.0, 0.0, 0.0),
         fog_dense: float = 0.0,
+        sky: Optional[str] = None,
+        gloom: Optional[float] = None,
+        gloom_dist: Optional[float] = None,
     ) -> Archetype:
-        return self.add_archetype(
-            "sector",
-            origin,
-            [
-                ("STRING", "name", name),
-                ("VEC3D", "ambient", f"{ambient[0]:.3f} {ambient[1]:.3f} {ambient[2]:.3f}"),
-                ("VEC3D", "fog", f"{fog[0]:.3f} {fog[1]:.3f} {fog[2]:.3f}"),
-                ("FLOAT", "fog_dense", f"{fog_dense:.3f}"),
-            ],
-        )
+        pairs = [
+            ("STRING", "name", name),
+            ("VEC3D", "ambient", f"{ambient[0]:.3f} {ambient[1]:.3f} {ambient[2]:.3f}"),
+            ("VEC3D", "fog", f"{fog[0]:.3f} {fog[1]:.3f} {fog[2]:.3f}"),
+            ("FLOAT", "fog_dense", f"{fog_dense:.3f}"),
+        ]
+        if sky:
+            pairs.append(("STRING", "sky", sky))
+        if gloom is not None:
+            pairs.append(("FLOAT", "gloom", f"{gloom:.3f}"))
+        if gloom_dist is not None:
+            pairs.append(("FLOAT", "gloom_dist", f"{gloom_dist:.1f}"))
+        return self.add_archetype("sector", origin, pairs)
 
     def add_psys(self, origin: Vec3, style: str = "fire2") -> Archetype:
         return self.add_archetype("psys", origin, [("STRING", "style", style)])

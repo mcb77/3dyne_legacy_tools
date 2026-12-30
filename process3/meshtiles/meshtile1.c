@@ -697,6 +697,7 @@ typedef struct poly_info_s
 	vec3d_t		min;
 	vec3d_t		max;
 	bool_t		is_meshtile;
+	char		tex_ident[128];
 } poly_info_t;
 
 static poly_info_t	g_world_polys[MAX_WORLD_POLYS];
@@ -733,13 +734,19 @@ static void InitWorldPolyInfos( hobj_t *poly_root, hmanager_t *plane_hm, hmanage
 			Vec3dAddToBB( pi->min, pi->max, pi->poly->p[k] );
 
 		pi->is_meshtile = false;
+		pi->tex_ident[0] = '\0';
 		if ( FindHPair( poly_obj, "texdef" ) )
 		{
 			hobj_t	*td = EasyLookupClsref( poly_obj, "texdef", texdef_hm );
 			hobj_t	*tx = EasyLookupClsref( td, "texture", texture_hm );
 			hpair_t	*id = FindHPair( tx, "ident" );
-			if ( id && FindClass( meshtile_root, id->value ) )
-				pi->is_meshtile = true;
+			if ( id )
+			{
+				strncpy( pi->tex_ident, id->value, sizeof( pi->tex_ident ) - 1 );
+				pi->tex_ident[sizeof( pi->tex_ident ) - 1] = '\0';
+				if ( FindClass( meshtile_root, id->value ) )
+					pi->is_meshtile = true;
+			}
 		}
 
 		g_world_poly_num++;
@@ -792,7 +799,7 @@ static bool_t PointOnPolyPlaneAndInside( vec3d_t pt, poly_info_t *q )
    - Convex outside corners (disjoint from neighbor on z <= 0, full 3D silhouette!)
    - Coplanar flat sface neighbors (caps protruding relief down to flat wall)
 */
-static bool_t SegmentNeedsProtrudingSkirt( vec3d_t a0, vec3d_t b0, vec3d_t surf_norm, vec3d_t cross_e, hobj_t *self_obj )
+static bool_t SegmentNeedsProtrudingSkirt( vec3d_t a0, vec3d_t b0, vec3d_t surf_norm, vec3d_t cross_e, hobj_t *self_obj, const char *self_tex_ident )
 {
 	int		i;
 	vec3d_t		mid;
@@ -821,9 +828,10 @@ static bool_t SegmentNeedsProtrudingSkirt( vec3d_t a0, vec3d_t b0, vec3d_t surf_
 			// Concave inside corner: neighbor extends into +surf_norm side and seals the relief
 			return false;
 		}
-		if ( fabs( d ) <= 0.05 && Vec3dDotProduct( q->norm, surf_norm ) > 0.95 && q->is_meshtile )
+		if ( fabs( d ) <= 0.05 && Vec3dDotProduct( q->norm, surf_norm ) > 0.95 &&
+		     q->is_meshtile && self_tex_ident && !strcmp( q->tex_ident, self_tex_ident ) )
 		{
-			// Coplanar meshtile neighbor across a BSP split: no internal wall
+			// Coplanar same-material meshtile neighbor across a BSP split: no internal wall
 			return false;
 		}
 	}
@@ -831,18 +839,34 @@ static bool_t SegmentNeedsProtrudingSkirt( vec3d_t a0, vec3d_t b0, vec3d_t surf_
 	return true;
 }
 
+static bool_t PolyHasExactEdge( polygon_t *poly, vec3d_t p0, vec3d_t p1 )
+{
+	int		k;
+	vec3d_t		d0, d1;
+
+	for ( k = 0; k < poly->pointnum; k++ )
+	{
+		int	kn = (k + 1 == poly->pointnum) ? 0 : (k + 1);
+		Vec3dSub( d0, poly->p[k], p0 );
+		Vec3dSub( d1, poly->p[kn], p1 );
+		if ( Vec3dLen( d0 ) < 0.5 && Vec3dLen( d1 ) < 0.5 )
+			return true;
+		Vec3dSub( d0, poly->p[k], p1 );
+		Vec3dSub( d1, poly->p[kn], p0 );
+		if ( Vec3dLen( d0 ) < 0.5 && Vec3dLen( d1 ) < 0.5 )
+			return true;
+	}
+	return false;
+}
+
 /*
   Check if a polygon edge (p0, p1) meets another protruding meshtile polygon
-  at a convex outside corner. If so, returns true and writes the outward
-  bisector miter plane normal (normalize(q->norm - surf_norm)) into out_miter_norm.
+  at a convex outside corner along a FULL matching edge (symmetric between P and Q,
+  preventing partial window-jamb miters from overlapping adjacent coplanar sills/lintels).
 */
 static bool_t FindConvexMeshtileMiter( vec3d_t p0, vec3d_t p1, vec3d_t surf_norm, vec3d_t cross_e, hobj_t *self_obj, vec3d_t out_miter_norm )
 {
 	int		i;
-	vec3d_t		mid;
-
-	Vec3dAdd( mid, p0, p1 );
-	Vec3dScale( mid, 0.5, mid );
 
 	for ( i = 0; i < g_world_poly_num; i++ )
 	{
@@ -853,11 +877,7 @@ static bool_t FindConvexMeshtileMiter( vec3d_t p0, vec3d_t p1, vec3d_t surf_norm
 		if ( q->obj == self_obj || !q->is_meshtile )
 			continue;
 
-		if ( !PointOnPolyPlaneAndInside( mid, q ) )
-			continue;
-
-		if ( fabs( Vec3dDotProduct( p0, q->norm ) - q->dist ) > 0.35 ||
-		     fabs( Vec3dDotProduct( p1, q->norm ) - q->dist ) > 0.35 )
+		if ( !PolyHasExactEdge( q->poly, p0, p1 ) )
 			continue;
 
 		d = Vec3dDotProduct( q->norm, cross_e );
@@ -951,7 +971,7 @@ static bool_t CalcPolygonNormal( polygon_t *p, vec3d_t out_norm )
 	return true;
 }
 
-static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_poly, hobj_t *surf_poly_obj, vec3d_t norm, fp_t dist, bool_t is_protruding, vec3d_t *border_verts, int *border_num, int max_border, vec3d_t *out_clip_norms, fp_t *out_clip_dists, int *out_clip_num )
+static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_poly, hobj_t *surf_poly_obj, const char *self_tex_ident, vec3d_t norm, fp_t dist, bool_t is_protruding, vec3d_t *border_verts, int *border_num, int max_border, vec3d_t *out_clip_norms, fp_t *out_clip_dists, int *out_clip_num )
 {
 	int		i, j, k, e, num_edges;
 	vec3d_t		poly_center;
@@ -1125,7 +1145,7 @@ static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_pol
 				if ( fabs( da ) < 0.05 && fabs( db ) < 0.05 )
 					break;
 
-				if ( is_protruding && !SegmentNeedsProtrudingSkirt( a0, b0, norm, edge_perp_norms[e], surf_poly_obj ) )
+				if ( is_protruding && !SegmentNeedsProtrudingSkirt( a0, b0, norm, edge_perp_norms[e], surf_poly_obj, self_tex_ident ) )
 				{
 					num_skipped_concave++;
 					break;
@@ -1427,7 +1447,7 @@ static void ProcessMeshTileSurface(
 	{
 		// Normal brush polygon mode: perpendicular edge clip + watertight z=0 boundary skirts
 		bool_t is_protruding = ( z_offset >= -0.05 );
-		ClipAndBuildBoundarySkirts( base_tile_mesh, surf_poly, surf_poly_obj, norm, dist, is_protruding, border_verts, &border_num, MAX_BORDER_VERTS, clip_norms, clip_dists, &clip_num );
+		ClipAndBuildBoundarySkirts( base_tile_mesh, surf_poly, surf_poly_obj, meshtile->name, norm, dist, is_protruding, border_verts, &border_num, MAX_BORDER_VERTS, clip_norms, clip_dists, &clip_num );
 	}
 
 	shape = BuildMeshTileShape( surf_poly_obj, plane, texdef, mat_pair, base_tile_mesh, border_verts, border_num );
