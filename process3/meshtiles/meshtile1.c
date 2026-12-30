@@ -839,61 +839,226 @@ static bool_t SegmentNeedsProtrudingSkirt( vec3d_t a0, vec3d_t b0, vec3d_t surf_
 	return true;
 }
 
-static bool_t PolyHasExactEdge( polygon_t *poly, vec3d_t p0, vec3d_t p1 )
+static bool_t FindConvexMeshtileOverlap( vec3d_t p0, vec3d_t p1, vec3d_t surf_norm, fp_t surf_dist, vec3d_t cross_e, hobj_t *self_obj, fp_t *out_t0, fp_t *out_t1, vec3d_t out_miter_norm )
 {
-	int		k;
-	vec3d_t		d0, d1;
+	int		i, k;
+	vec3d_t		edge, edir;
+	fp_t		elen;
 
-	for ( k = 0; k < poly->pointnum; k++ )
-	{
-		int	kn = (k + 1 == poly->pointnum) ? 0 : (k + 1);
-		Vec3dSub( d0, poly->p[k], p0 );
-		Vec3dSub( d1, poly->p[kn], p1 );
-		if ( Vec3dLen( d0 ) < 0.5 && Vec3dLen( d1 ) < 0.5 )
-			return true;
-		Vec3dSub( d0, poly->p[k], p1 );
-		Vec3dSub( d1, poly->p[kn], p0 );
-		if ( Vec3dLen( d0 ) < 0.5 && Vec3dLen( d1 ) < 0.5 )
-			return true;
-	}
-	return false;
-}
-
-/*
-  Check if a polygon edge (p0, p1) meets another protruding meshtile polygon
-  at a convex outside corner along a FULL matching edge (symmetric between P and Q,
-  preventing partial window-jamb miters from overlapping adjacent coplanar sills/lintels).
-*/
-static bool_t FindConvexMeshtileMiter( vec3d_t p0, vec3d_t p1, vec3d_t surf_norm, vec3d_t cross_e, hobj_t *self_obj, vec3d_t out_miter_norm )
-{
-	int		i;
+	Vec3dSub( edge, p1, p0 );
+	elen = Vec3dLen( edge );
+	if ( elen < 0.5 )
+		return false;
+	Vec3dScale( edir, 1.0 / elen, edge );
 
 	for ( i = 0; i < g_world_poly_num; i++ )
 	{
 		poly_info_t	*q = &g_world_polys[i];
-		fp_t		d, len;
+		fp_t		d, len, lo = 1e9, hi = -1e9, ov_lo, ov_hi;
+		int		on_count = 0;
 		vec3d_t		m;
 
 		if ( q->obj == self_obj || !q->is_meshtile )
 			continue;
 
-		if ( !PolyHasExactEdge( q->poly, p0, p1 ) )
+		d = Vec3dDotProduct( q->norm, cross_e );
+		if ( d <= 0.05 )
 			continue;
 
-		d = Vec3dDotProduct( q->norm, cross_e );
-		if ( d > 0.05 )
+		// Edge (p0, p1) must lie on neighbor q's plane
+		if ( fabs( Vec3dDotProduct( p0, q->norm ) - q->dist ) > 0.35 ||
+		     fabs( Vec3dDotProduct( p1, q->norm ) - q->dist ) > 0.35 )
+			continue;
+
+		// Project all vertices of q lying on surf_poly's plane & edge line onto edir
+		for ( k = 0; k < q->poly->pointnum; k++ )
 		{
-			Vec3dSub( m, q->norm, surf_norm );
-			len = Vec3dLen( m );
-			if ( len > 1e-4 )
-			{
-				Vec3dScale( out_miter_norm, 1.0 / len, m );
-				return true;
-			}
+			vec3d_t		rel, perp;
+			fp_t		t;
+
+			if ( fabs( Vec3dDotProduct( q->poly->p[k], surf_norm ) - surf_dist ) > 0.35 )
+				continue;
+
+			Vec3dSub( rel, q->poly->p[k], p0 );
+			t = Vec3dDotProduct( rel, edir );
+			Vec3dMA( perp, -t, edir, rel );
+			if ( Vec3dLen( perp ) > 0.35 )
+				continue;
+
+			if ( t < lo ) lo = t;
+			if ( t > hi ) hi = t;
+			on_count++;
+		}
+
+		if ( on_count < 2 )
+			continue;
+
+		ov_lo = (lo < 0.0) ? 0.0 : lo;
+		ov_hi = (hi > elen) ? elen : hi;
+		if ( ov_hi - ov_lo <= 0.5 )
+			continue;
+
+		Vec3dSub( m, q->norm, surf_norm );
+		len = Vec3dLen( m );
+		if ( len > 1e-4 )
+		{
+			Vec3dScale( out_miter_norm, 1.0 / len, m );
+			*out_t0 = ov_lo;
+			*out_t1 = ov_hi;
+			return true;
 		}
 	}
 
 	return false;
+}
+
+/*
+  Check if a polygon edge (p0, p1) is fully covered by a convex protruding
+  meshtile neighbor (both full-height corners and shorter window/door jambs,
+  plus longer walls after SplitPolyForPartialMiters splits them at T-ends).
+*/
+static bool_t FindConvexMeshtileMiter( vec3d_t p0, vec3d_t p1, vec3d_t surf_norm, fp_t surf_dist, vec3d_t cross_e, hobj_t *self_obj, vec3d_t out_miter_norm )
+{
+	vec3d_t		edge;
+	fp_t		elen, t0, t1;
+
+	Vec3dSub( edge, p1, p0 );
+	elen = Vec3dLen( edge );
+	if ( elen < 0.5 )
+		return false;
+
+	if ( !FindConvexMeshtileOverlap( p0, p1, surf_norm, surf_dist, cross_e, self_obj, &t0, &t1, out_miter_norm ) )
+		return false;
+
+	return ( t0 < 0.5 && t1 > elen - 0.5 );
+}
+
+/*
+  Split a protruding meshtile polygon whenever an edge only partially meets a
+  convex meshtile neighbor (e.g. a full-height wall passing a window/door jamb).
+  Each resulting sub-polygon then has only full-edge convex miters, preventing
+  both L-notches on jamb corners AND miter overlap onto coplanar sills/lintels.
+*/
+#define MAX_SUB_POLYS	( 32 )
+
+static int SplitPolyForPartialMiters( polygon_t *surf_poly, vec3d_t norm, fp_t dist, hobj_t *self_obj, polygon_t **out_polys, int max_out )
+{
+	int		num = 1;
+	int		idx;
+
+	out_polys[0] = CopyPolygon( surf_poly );
+
+	for ( idx = 0; idx < num; idx++ )
+	{
+		polygon_t	*sp = out_polys[idx];
+		vec3d_t		center;
+		int		i, j;
+		bool_t		did_split = false;
+
+		PolygonCenter( sp, center );
+
+		for ( i = 0; i < sp->pointnum; i++ )
+		{
+			vec3d_t		edge, edir, cross, miter_norm;
+			fp_t		elen, clen, edist, t0, t1;
+
+			j = (i + 1 == sp->pointnum) ? 0 : (i + 1);
+			Vec3dSub( edge, sp->p[j], sp->p[i] );
+			elen = Vec3dLen( edge );
+			if ( elen < 1.0 )
+				continue;
+			Vec3dScale( edir, 1.0 / elen, edge );
+
+			Vec3dCrossProduct( cross, edge, norm );
+			clen = Vec3dLen( cross );
+			if ( clen < 1e-4 )
+				continue;
+			Vec3dScale( cross, 1.0 / clen, cross );
+			edist = Vec3dDotProduct( cross, sp->p[i] );
+			if ( Vec3dDotProduct( cross, center ) > edist )
+				Vec3dFlip( cross, cross );
+
+			if ( !FindConvexMeshtileOverlap( sp->p[i], sp->p[j], norm, dist, cross, self_obj, &t0, &t1, miter_norm ) )
+				continue;
+
+			// If only partial overlap on this edge, split sp perpendicular to edir at the interior cut point
+			if ( (t0 > 0.5 || t1 < elen - 0.5) && num < max_out )
+			{
+				fp_t		t_cut = (t0 > 0.5) ? t0 : t1;
+				vec3d_t		cut_pt;
+				fp_t		cut_dist;
+				polygon_t	*front = NULL, *back = NULL;
+
+				Vec3dMA( cut_pt, t_cut, edir, sp->p[i] );
+				cut_dist = Vec3dDotProduct( edir, cut_pt );
+				SplitPolygon( sp, edir, cut_dist, &front, &back );
+
+				if ( front && back && front->pointnum >= 3 && back->pointnum >= 3 )
+				{
+					FreePolygon( sp );
+					out_polys[idx] = back;
+					out_polys[num++] = front;
+					did_split = true;
+					break;
+				}
+				else
+				{
+					if ( front ) FreePolygon( front );
+					if ( back ) FreePolygon( back );
+				}
+			}
+		}
+
+		if ( did_split )
+			idx--; // re-check the back half for any additional cuts
+	}
+
+	return num;
+}
+
+static bool_t PointStrictlyInsideOriginalPoly( vec3d_t pt, polygon_t *orig_poly, vec3d_t norm )
+{
+	vec3d_t		center;
+	int		i, j;
+
+	PolygonCenter( orig_poly, center );
+	for ( i = 0; i < orig_poly->pointnum; i++ )
+	{
+		vec3d_t		edge, cross;
+		fp_t		len, edist;
+
+		j = (i + 1 == orig_poly->pointnum) ? 0 : (i + 1);
+		Vec3dSub( edge, orig_poly->p[j], orig_poly->p[i] );
+		Vec3dCrossProduct( cross, edge, norm );
+		len = Vec3dLen( cross );
+		if ( len < 1e-4 )
+			continue;
+		Vec3dScale( cross, 1.0 / len, cross );
+		edist = Vec3dDotProduct( cross, orig_poly->p[i] );
+		if ( Vec3dDotProduct( cross, center ) > edist )
+		{
+			Vec3dFlip( cross, cross );
+			edist = -edist;
+		}
+		// Must be strictly inside every exterior edge (not on boundary)
+		if ( Vec3dDotProduct( pt, cross ) >= edist - 0.35 )
+			return false;
+	}
+	return true;
+}
+
+static u_list_t * CopyPolygonList( u_list_t *src )
+{
+	u_list_t	*dst = U_NewList();
+	u_list_iter_t	iter;
+	polygon_t	*p;
+
+	U_ListIterInit( &iter, src );
+	for ( ; ( p = U_ListIterNext( &iter ) ) ; )
+	{
+		U_ListInsertAtHead( dst, CopyPolygon( p ) );
+	}
+	return dst;
 }
 
 static polygon_t * ExpandPolygonForMiter( polygon_t *in, vec3d_t norm, fp_t margin )
@@ -971,14 +1136,38 @@ static bool_t CalcPolygonNormal( polygon_t *p, vec3d_t out_norm )
 	return true;
 }
 
-static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_poly, hobj_t *surf_poly_obj, const char *self_tex_ident, vec3d_t norm, fp_t dist, bool_t is_protruding, vec3d_t *border_verts, int *border_num, int max_border, vec3d_t *out_clip_norms, fp_t *out_clip_dists, int *out_clip_num )
+static void EmitOrientedSkirt( u_list_t *skirt_list, polygon_t *sk, vec3d_t edge_norm, fp_t da_plus_db )
+{
+	vec3d_t		sk_norm, want_norm;
+
+	if ( da_plus_db < 0.0 )
+		Vec3dFlip( want_norm, edge_norm );
+	else
+		Vec3dCopy( want_norm, edge_norm );
+
+	if ( CalcPolygonNormal( sk, sk_norm ) && Vec3dDotProduct( sk_norm, want_norm ) > 0.0 )
+	{
+		int		f;
+		vec3d_t		tmpv[4];
+		for ( f = 0; f < sk->pointnum; f++ )
+			Vec3dCopy( tmpv[f], sk->p[f] );
+		for ( f = 0; f < sk->pointnum; f++ )
+			Vec3dCopy( sk->p[f], tmpv[(sk->pointnum - 1) - f] );
+	}
+
+	U_ListInsertAtHead( skirt_list, sk );
+}
+
+static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_poly, polygon_t *orig_surf_poly, hobj_t *surf_poly_obj, const char *self_tex_ident, vec3d_t norm, fp_t dist, bool_t is_protruding, vec3d_t *border_verts, int *border_num, int max_border, vec3d_t *out_clip_norms, fp_t *out_clip_dists, int *out_clip_num )
 {
 	int		i, j, k, e, num_edges;
 	vec3d_t		poly_center;
 	vec3d_t		edge_norms[MAX_POLY_EDGE_PLANES];
 	vec3d_t		edge_perp_norms[MAX_POLY_EDGE_PLANES];
 	vec3d_t		edge_dirs[MAX_POLY_EDGE_PLANES];
+	fp_t		edge_lens[MAX_POLY_EDGE_PLANES];
 	fp_t		edge_dists[MAX_POLY_EDGE_PLANES];
+	bool_t		edge_is_internal[MAX_POLY_EDGE_PLANES];
 	int		edge_p0[MAX_POLY_EDGE_PLANES];
 	int		edge_p1[MAX_POLY_EDGE_PLANES];
 
@@ -989,7 +1178,6 @@ static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_pol
 	int		num_skipped_concave = 0;
 	int		num_mitered = 0;
 
-	*border_num = 0;
 	PolygonCenter( surf_poly, poly_center );
 
 	// 1. Build outward clip planes (45-deg miter for convex meshtile-to-meshtile corners,
@@ -997,7 +1185,7 @@ static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_pol
 	num_edges = 0;
 	for ( i = 0; i < surf_poly->pointnum && num_edges < MAX_POLY_EDGE_PLANES; i++ )
 	{
-		vec3d_t		edge, cross, clip_norm;
+		vec3d_t		edge, cross, clip_norm, emid;
 		fp_t		edist, len, elen;
 
 		j = (i + 1 == surf_poly->pointnum) ? 0 : (i + 1);
@@ -1020,7 +1208,13 @@ static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_pol
 			Vec3dFlip( cross, cross );
 		}
 
-		if ( is_protruding && FindConvexMeshtileMiter( surf_poly->p[i], surf_poly->p[j], norm, cross, surf_poly_obj, clip_norm ) )
+		Vec3dAdd( emid, surf_poly->p[i], surf_poly->p[j] );
+		Vec3dScale( emid, 0.5, emid );
+		edge_is_internal[num_edges] = ( orig_surf_poly && orig_surf_poly != surf_poly &&
+			PointStrictlyInsideOriginalPoly( emid, orig_surf_poly, norm ) );
+
+		if ( is_protruding && !edge_is_internal[num_edges] &&
+		     FindConvexMeshtileMiter( surf_poly->p[i], surf_poly->p[j], norm, dist, cross, surf_poly_obj, clip_norm ) )
 		{
 			edist = Vec3dDotProduct( clip_norm, surf_poly->p[i] );
 			if ( Vec3dDotProduct( clip_norm, poly_center ) > edist )
@@ -1039,6 +1233,7 @@ static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_pol
 		Vec3dCopy( edge_norms[num_edges], clip_norm );
 		Vec3dCopy( edge_perp_norms[num_edges], cross );
 		Vec3dScale( edge_dirs[num_edges], 1.0 / elen, edge );
+		edge_lens[num_edges] = elen;
 		edge_dists[num_edges] = edist;
 		edge_p0[num_edges] = i;
 		edge_p1[num_edges] = j;
@@ -1103,99 +1298,147 @@ static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_pol
 
 			for ( e = 0; e < num_edges; e++ )
 			{
-				fp_t		da, db;
-				vec3d_t		a0, b0, seg, d0, d1;
-				polygon_t	*sk;
-				vec3d_t		sk_norm, want_norm;
+				vec3d_t		rel_a, rel_b;
+				fp_t		ta, tb, elen_e = edge_lens[e];
+				vec3d_t		pts[4];
+				fp_t		ts[4];
+				int		npts = 0, s;
 
 				if ( fabs( Vec3dDotProduct( a, edge_norms[e] ) - edge_dists[e] ) > 0.2 ||
 				     fabs( Vec3dDotProduct( b, edge_norms[e] ) - edge_dists[e] ) > 0.2 )
 					continue;
 
-				da = Vec3dDotProduct( a, norm ) - dist;
-				db = Vec3dDotProduct( b, norm ) - dist;
+				Vec3dSub( rel_a, a, surf_poly->p[edge_p0[e]] );
+				Vec3dSub( rel_b, b, surf_poly->p[edge_p0[e]] );
+				ta = Vec3dDotProduct( rel_a, edge_dirs[e] );
+				tb = Vec3dDotProduct( rel_b, edge_dirs[e] );
 
-				// Project a, b orthogonally onto the z=0 edge line (works identically for perpendicular and miter planes!)
+				// Split segment (a, b) at edge endpoints t=0 and t=elen_e so any
+				// protruding 45-deg miter beak overhanging past p0 or p1 gets its own
+				// watertight closing triangle to the corner vertex!
+				Vec3dCopy( pts[npts], a );
+				ts[npts++] = ta;
 				{
-					vec3d_t		rel;
-					Vec3dSub( rel, a, surf_poly->p[edge_p0[e]] );
-					Vec3dMA( a0, Vec3dDotProduct( rel, edge_dirs[e] ), edge_dirs[e], surf_poly->p[edge_p0[e]] );
-					Vec3dSub( rel, b, surf_poly->p[edge_p0[e]] );
-					Vec3dMA( b0, Vec3dDotProduct( rel, edge_dirs[e] ), edge_dirs[e], surf_poly->p[edge_p0[e]] );
+					fp_t	cuts[2] = { 0.0, elen_e };
+					int	c0 = (ta <= tb) ? 0 : 1;
+					int	c1 = 1 - c0;
+					int	order[2] = { c0, c1 };
+					int	ci;
+
+					for ( ci = 0; ci < 2; ci++ )
+					{
+						fp_t tc = cuts[order[ci]];
+						if ( (ta < tc - 0.05 && tb > tc + 0.05) || (tb < tc - 0.05 && ta > tc + 0.05) )
+						{
+							fp_t	frac = (tc - ta) / (tb - ta);
+							vec3d_t	mp;
+							mp[0] = a[0] + (b[0] - a[0]) * frac;
+							mp[1] = a[1] + (b[1] - a[1]) * frac;
+							mp[2] = a[2] + (b[2] - a[2]) * frac;
+							Vec3dCopy( pts[npts], mp );
+							ts[npts++] = tc;
+						}
+					}
 				}
+				Vec3dCopy( pts[npts], b );
+				ts[npts++] = tb;
 
-				// Snap endpoints near original polygon corners to avoid micro-slivers
-				Vec3dSub( d0, a0, surf_poly->p[edge_p0[e]] );
-				Vec3dSub( d1, a0, surf_poly->p[edge_p1[e]] );
-				if ( Vec3dLen( d0 ) < 0.15 ) Vec3dCopy( a0, surf_poly->p[edge_p0[e]] );
-				else if ( Vec3dLen( d1 ) < 0.15 ) Vec3dCopy( a0, surf_poly->p[edge_p1[e]] );
-
-				Vec3dSub( d0, b0, surf_poly->p[edge_p0[e]] );
-				Vec3dSub( d1, b0, surf_poly->p[edge_p1[e]] );
-				if ( Vec3dLen( d0 ) < 0.15 ) Vec3dCopy( b0, surf_poly->p[edge_p0[e]] );
-				else if ( Vec3dLen( d1 ) < 0.15 ) Vec3dCopy( b0, surf_poly->p[edge_p1[e]] );
-
-				Vec3dSub( seg, b0, a0 );
-				if ( Vec3dLen( seg ) < 0.05 )
-					break;
-
-				AddUniqueBorderVert( a0, surf_poly, border_verts, border_num, max_border );
-				AddUniqueBorderVert( b0, surf_poly, border_verts, border_num, max_border );
-
-				if ( fabs( da ) < 0.05 && fabs( db ) < 0.05 )
-					break;
-
-				if ( is_protruding && !SegmentNeedsProtrudingSkirt( a0, b0, norm, edge_perp_norms[e], surf_poly_obj, self_tex_ident ) )
+				for ( s = 0; s < npts - 1; s++ )
 				{
-					num_skipped_concave++;
-					break;
-				}
+					vec3d_t		sa, sb, a0, b0, seg, d0, d1;
+					fp_t		da, db, tmid;
+					polygon_t	*sk;
 
-				if ( fabs( da ) >= 0.05 && fabs( db ) >= 0.05 )
-				{
-					sk = NewPolygon( 4 );
-					sk->pointnum = 4;
-					Vec3dCopy( sk->p[0], a );
-					Vec3dCopy( sk->p[1], b );
-					Vec3dCopy( sk->p[2], b0 );
-					Vec3dCopy( sk->p[3], a0 );
-				}
-				else if ( fabs( da ) >= 0.05 )
-				{
-					sk = NewPolygon( 3 );
-					sk->pointnum = 3;
-					Vec3dCopy( sk->p[0], a );
-					Vec3dCopy( sk->p[1], b0 );
-					Vec3dCopy( sk->p[2], a0 );
-				}
-				else
-				{
-					sk = NewPolygon( 3 );
-					sk->pointnum = 3;
-					Vec3dCopy( sk->p[0], a0 );
-					Vec3dCopy( sk->p[1], b );
-					Vec3dCopy( sk->p[2], b0 );
-				}
+					Vec3dCopy( sa, pts[s] );
+					Vec3dCopy( sb, pts[s + 1] );
+					da = Vec3dDotProduct( sa, norm ) - dist;
+					db = Vec3dDotProduct( sb, norm ) - dist;
+					tmid = 0.5 * (ts[s] + ts[s + 1]);
 
-				// Match GL_CW front-facing winding (inward for recessed, outward for protruding)
-				if ( da + db < 0.0 )
-					Vec3dFlip( want_norm, edge_norms[e] );
-				else
-					Vec3dCopy( want_norm, edge_norms[e] );
+					if ( fabs( da ) < 0.05 && fabs( db ) < 0.05 )
+						continue;
 
-				if ( CalcPolygonNormal( sk, sk_norm ) && Vec3dDotProduct( sk_norm, want_norm ) > 0.0 )
-				{
-					// Flip so (p1-p0)x(p2-p0) points away from viewer (CW from front)
-					int		f;
-					vec3d_t		tmpv[4];
-					for ( f = 0; f < sk->pointnum; f++ )
-						Vec3dCopy( tmpv[f], sk->p[f] );
-					for ( f = 0; f < sk->pointnum; f++ )
-						Vec3dCopy( sk->p[f], tmpv[(sk->pointnum - 1) - f] );
+					// Miter beak overhang past p0 or p1: close with exact triangle to corner!
+					if ( tmid < -0.05 || tmid > elen_e + 0.05 )
+					{
+						vec3d_t	corner, eab;
+						Vec3dSub( eab, sb, sa );
+						if ( Vec3dLen( eab ) < 0.05 )
+							continue;
+						Vec3dCopy( corner, (tmid < 0.0) ? surf_poly->p[edge_p0[e]] : surf_poly->p[edge_p1[e]] );
+						sk = NewPolygon( 3 );
+						sk->pointnum = 3;
+						Vec3dCopy( sk->p[0], sa );
+						Vec3dCopy( sk->p[1], sb );
+						Vec3dCopy( sk->p[2], corner );
+						EmitOrientedSkirt( &skirt_list, sk, edge_norms[e], da + db );
+						num_skirts++;
+						continue;
+					}
+
+					// Main edge span [0, elen_e]
+					if ( edge_is_internal[e] )
+					{
+						num_skipped_concave++;
+						continue;
+					}
+
+					Vec3dMA( a0, ts[s], edge_dirs[e], surf_poly->p[edge_p0[e]] );
+					Vec3dMA( b0, ts[s + 1], edge_dirs[e], surf_poly->p[edge_p0[e]] );
+
+					// Snap endpoints near polygon corners to avoid micro-slivers
+					Vec3dSub( d0, a0, surf_poly->p[edge_p0[e]] );
+					Vec3dSub( d1, a0, surf_poly->p[edge_p1[e]] );
+					if ( Vec3dLen( d0 ) < 0.15 ) Vec3dCopy( a0, surf_poly->p[edge_p0[e]] );
+					else if ( Vec3dLen( d1 ) < 0.15 ) Vec3dCopy( a0, surf_poly->p[edge_p1[e]] );
+
+					Vec3dSub( d0, b0, surf_poly->p[edge_p0[e]] );
+					Vec3dSub( d1, b0, surf_poly->p[edge_p1[e]] );
+					if ( Vec3dLen( d0 ) < 0.15 ) Vec3dCopy( b0, surf_poly->p[edge_p0[e]] );
+					else if ( Vec3dLen( d1 ) < 0.15 ) Vec3dCopy( b0, surf_poly->p[edge_p1[e]] );
+
+					Vec3dSub( seg, b0, a0 );
+					if ( Vec3dLen( seg ) < 0.05 )
+						continue;
+
+					AddUniqueBorderVert( a0, orig_surf_poly ? orig_surf_poly : surf_poly, border_verts, border_num, max_border );
+					AddUniqueBorderVert( b0, orig_surf_poly ? orig_surf_poly : surf_poly, border_verts, border_num, max_border );
+
+					if ( is_protruding && !SegmentNeedsProtrudingSkirt( a0, b0, norm, edge_perp_norms[e], surf_poly_obj, self_tex_ident ) )
+					{
+						num_skipped_concave++;
+						continue;
+					}
+
+					if ( fabs( da ) >= 0.05 && fabs( db ) >= 0.05 )
+					{
+						sk = NewPolygon( 4 );
+						sk->pointnum = 4;
+						Vec3dCopy( sk->p[0], sa );
+						Vec3dCopy( sk->p[1], sb );
+						Vec3dCopy( sk->p[2], b0 );
+						Vec3dCopy( sk->p[3], a0 );
+					}
+					else if ( fabs( da ) >= 0.05 )
+					{
+						sk = NewPolygon( 3 );
+						sk->pointnum = 3;
+						Vec3dCopy( sk->p[0], sa );
+						Vec3dCopy( sk->p[1], b0 );
+						Vec3dCopy( sk->p[2], a0 );
+					}
+					else
+					{
+						sk = NewPolygon( 3 );
+						sk->pointnum = 3;
+						Vec3dCopy( sk->p[0], a0 );
+						Vec3dCopy( sk->p[1], sb );
+						Vec3dCopy( sk->p[2], b0 );
+					}
+
+					EmitOrientedSkirt( &skirt_list, sk, edge_norms[e], da + db );
+					num_skirts++;
 				}
-
-				U_ListInsertAtHead( &skirt_list, sk );
-				num_skirts++;
 				break;
 			}
 		}
@@ -1209,12 +1452,12 @@ static void ClipAndBuildBoundarySkirts( u_list_t *poly_list, polygon_t *surf_pol
 
 	if ( out_clip_norms && out_clip_dists && out_clip_num )
 	{
-		for ( e = 0; e < num_edges; e++ )
+		for ( e = 0; e < num_edges && *out_clip_num < MAX_POLY_EDGE_PLANES; e++ )
 		{
-			Vec3dCopy( out_clip_norms[e], edge_norms[e] );
-			out_clip_dists[e] = edge_dists[e];
+			Vec3dCopy( out_clip_norms[*out_clip_num], edge_norms[e] );
+			out_clip_dists[*out_clip_num] = edge_dists[e];
+			(*out_clip_num)++;
 		}
-		*out_clip_num = num_edges;
 	}
 
 	printf( " skirts: %d (skipped_concave/coplanar: %d, mitered_edges: %d), border_verts: %d\n", num_skirts, num_skipped_concave, num_mitered, *border_num );
@@ -1445,9 +1688,47 @@ static void ProcessMeshTileSurface(
 	}
 	else
 	{
-		// Normal brush polygon mode: perpendicular edge clip + watertight z=0 boundary skirts
-		bool_t is_protruding = ( z_offset >= -0.05 );
-		ClipAndBuildBoundarySkirts( base_tile_mesh, surf_poly, surf_poly_obj, meshtile->name, norm, dist, is_protruding, border_verts, &border_num, MAX_BORDER_VERTS, clip_norms, clip_dists, &clip_num );
+		// Normal brush polygon mode: split along any partial convex meshtile T-ends
+		// so every sub-polygon gets clean 45-deg miters on convex corners AND
+		// zero overlap onto adjacent coplanar sills/lintels.
+		bool_t		is_protruding = ( z_offset >= -0.05 );
+		polygon_t	*sub_polys[MAX_SUB_POLYS];
+		int		num_sub = 1;
+
+		border_num = 0;
+		clip_num = 0;
+
+		if ( is_protruding )
+			num_sub = SplitPolyForPartialMiters( surf_poly, norm, dist, surf_poly_obj, sub_polys, MAX_SUB_POLYS );
+		else
+			sub_polys[0] = CopyPolygon( surf_poly );
+
+		if ( num_sub == 1 )
+		{
+			ClipAndBuildBoundarySkirts( base_tile_mesh, sub_polys[0], surf_poly, surf_poly_obj, meshtile->name, norm, dist, is_protruding, border_verts, &border_num, MAX_BORDER_VERTS, clip_norms, clip_dists, &clip_num );
+			FreePolygon( sub_polys[0] );
+		}
+		else
+		{
+			u_list_t	*combined = U_NewList();
+			int		si;
+			polygon_t	*mp;
+
+			printf( " split into %d sub-polys for partial convex miters\n", num_sub );
+			for ( si = 0; si < num_sub; si++ )
+			{
+				u_list_t	*sub_mesh = CopyPolygonList( base_tile_mesh );
+				ClipAndBuildBoundarySkirts( sub_mesh, sub_polys[si], surf_poly, surf_poly_obj, meshtile->name, norm, dist, is_protruding, border_verts, &border_num, MAX_BORDER_VERTS, clip_norms, clip_dists, &clip_num );
+				for ( ; ( mp = U_ListRemoveAtHead( sub_mesh ) ) ; )
+					U_ListInsertAtHead( combined, mp );
+				U_FreeList( sub_mesh );
+				FreePolygon( sub_polys[si] );
+			}
+			for ( ; ( mp = U_ListRemoveAtHead( base_tile_mesh ) ) ; )
+				FreePolygon( mp );
+			U_FreeList( base_tile_mesh );
+			base_tile_mesh = combined;
+		}
 	}
 
 	shape = BuildMeshTileShape( surf_poly_obj, plane, texdef, mat_pair, base_tile_mesh, border_verts, border_num );
