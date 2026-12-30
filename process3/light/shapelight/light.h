@@ -215,6 +215,8 @@ bool_t TraceLineBSPOnly( vec3d_t from, vec3d_t to );
 void StaticMesh_ClearShadowMeshes( void );
 void StaticMesh_AddShadowMesh( vec3d_t *verts, int num_tris, vec3d_t bmin, vec3d_t bmax );
 bool_t TraceLine_StaticMeshes( vec3d_t from, vec3d_t to );
+bool_t TraceSkyRay( vec3d_t from, vec3d_t sky_to );
+void MarkSkyLeavesFromShapes( hmanager_t *shapehm, hmanager_t *planehm );
 node_t *FindLeafForPoint( vec3d_t pos );
 int TraceLine2( vec3d_t from, vec3d_t to );
 void TraceLine2_GetNearestSplit( vec3d_t from, vec3d_t split, node_t **n );

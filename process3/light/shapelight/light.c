@@ -1000,36 +1000,103 @@ static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned ch
 		Vec3dInitBB( bmin, bmax, 999999.9 );
 		for ( i = 0; i < num_v; i++ )
 		{
-			fp_t hemi = ( is_sky_mesh ? 0.015f : 0.025f ) * ( 0.5f + 0.5f * norms[i][1] );
-			cols[i][0] = ambient[0] + hemi;
-			cols[i][1] = ambient[1] + hemi;
-			cols[i][2] = ambient[2] + hemi * 1.20f;
+			fp_t	ao = 1.0f;
+			fp_t	hemi = ( is_sky_mesh ? 0.020f : 0.028f ) * ( 0.5f + 0.5f * norms[i][1] );
+
+			// Hemisphere crevice AO for playable terrain/props (10 short rays)
+			if ( !is_sky_mesh && receive_sky_light )
+			{
+				static const fp_t ao_az[10] = {
+					0.00f, 1.2566f, 2.5133f, 3.7699f, 5.0265f,
+					0.6283f, 1.8850f, 3.1416f, 4.3982f, 5.6549f
+				};
+				static const fp_t ao_el[10] = {
+					0.48f, 0.48f, 0.48f, 0.48f, 0.48f,
+					1.02f, 1.02f, 1.02f, 1.02f, 1.02f
+				};
+				vec3d_t	up_ref, tang, bitang, base_from;
+				int	r, open = 0;
+
+				if ( fabs( norms[i][1] ) < 0.9f )
+					Vec3dInit( up_ref, 0.0f, 1.0f, 0.0f );
+				else
+					Vec3dInit( up_ref, 1.0f, 0.0f, 0.0f );
+
+				Vec3dCrossProduct( tang, up_ref, norms[i] );
+				Vec3dUnify( tang );
+				Vec3dCrossProduct( bitang, norms[i], tang );
+				Vec3dMA( base_from, 3.0f, norms[i], verts[i] );
+
+				for ( r = 0; r < 10; r++ )
+				{
+					fp_t	ce = cos( ao_el[r] ), se = sin( ao_el[r] );
+					fp_t	ca = cos( ao_az[r] ), sa = sin( ao_az[r] );
+					vec3d_t	rdir, rto;
+
+					rdir[0] = tang[0] * (ce * ca) + bitang[0] * (ce * sa) + norms[i][0] * se;
+					rdir[1] = tang[1] * (ce * ca) + bitang[1] * (ce * sa) + norms[i][1] * se;
+					rdir[2] = tang[2] * (ce * ca) + bitang[2] * (ce * sa) + norms[i][2] * se;
+					Vec3dMA( rto, 115.0f, rdir, base_from );
+					if ( !TraceLine( base_from, rto ) )
+						open++;
+				}
+				ao = 0.28f + 0.72f * ( (fp_t)open * 0.1f );
+			}
+
+			// Roerich shadow stratification: crevices sink into cool deep ultramarine/indigo
+			cols[i][0] = ( ambient[0] + hemi ) * ( 0.42f + 0.58f * ao );
+			cols[i][1] = ( ambient[1] + hemi ) * ( 0.48f + 0.52f * ao );
+			cols[i][2] = ( ambient[2] + hemi * 1.25f ) * ( 0.62f + 0.38f * ao );
 
 			if ( have_sky_light && receive_sky_light )
 			{
 				fp_t ndotl = Vec3dDotProduct( norms[i], sky_light_to );
 				if ( ndotl > 0.0f )
 				{
-					cols[i][0] += sky_light_col[0] * ndotl;
-					cols[i][1] += sky_light_col[1] * ndotl;
-					cols[i][2] += sky_light_col[2] * ndotl;
+					fp_t vis = 1.0f;
+					if ( !is_sky_mesh )
+					{
+						vec3d_t trace_from;
+						trace_from[0] = verts[i][0] + norms[i][0] * 3.0f + sky_light_to[0] * 1.5f;
+						trace_from[1] = verts[i][1] + norms[i][1] * 3.0f + sky_light_to[1] * 1.5f;
+						trace_from[2] = verts[i][2] + norms[i][2] * 3.0f + sky_light_to[2] * 1.5f;
+						if ( TraceSkyRay( trace_from, sky_light_to ) )
+							vis = 0.12f; // soft indirect sky bounce in shadow
+					}
+					cols[i][0] += sky_light_col[0] * ndotl * vis * ( 0.55f + 0.45f * ao );
+					cols[i][1] += sky_light_col[1] * ndotl * vis * ( 0.55f + 0.45f * ao );
+					cols[i][2] += sky_light_col[2] * ndotl * vis * ( 0.60f + 0.40f * ao );
 				}
 			}
 
 			Vec3dAddToBB( bmin, bmax, verts[i] );
 		}
 
-		// Sky backdrop meshes sit outside the BSP: apply horizon atmospheric fade & skip interior lights
+		// Sky backdrop meshes sit outside the BSP: Roerich color-band aerial perspective
 		if ( is_sky_mesh )
 		{
 			for ( i = 0; i < num_v; i++ )
 			{
 				fp_t r_horiz = sqrt( verts[i][0] * verts[i][0] + verts[i][2] * verts[i][2] );
-				fp_t fade = r_horiz / horizon_dist;
+				fp_t fade = ( r_horiz - 1400.0f ) / ( horizon_dist - 1400.0f );
+				fp_t alt_peak;
 				if ( fade < 0.0f ) fade = 0.0f;
 				if ( fade > 1.0f ) fade = 1.0f;
-				// Smooth quadratic atmospheric veil into dark night horizon
-				fade = fade * fade;
+
+				// High faceted mountain peaks catch crisp Roerich silver-violet rim light
+				alt_peak = ( verts[i][1] - 450.0f ) / 2400.0f;
+				if ( alt_peak < 0.0f ) alt_peak = 0.0f;
+				if ( alt_peak > 1.0f ) alt_peak = 1.0f;
+				{
+					fp_t ndotl = have_sky_light ? Vec3dDotProduct( norms[i], sky_light_to ) : 0.0f;
+					if ( ndotl < 0.0f ) ndotl = 0.0f;
+					cols[i][0] += alt_peak * ( 0.05f + 0.14f * ndotl );
+					cols[i][1] += alt_peak * ( 0.07f + 0.17f * ndotl );
+					cols[i][2] += alt_peak * ( 0.14f + 0.24f * ndotl );
+				}
+
+				// Stratified atmospheric perspective into deep lapis/indigo horizon
+				fade = fade * ( 0.45f + 0.55f * fade ) * ( 1.0f - 0.25f * alt_peak );
 				cols[i][0] = cols[i][0] * (1.0f - fade) + horizon_col[0] * fade;
 				cols[i][1] = cols[i][1] * (1.0f - fade) + horizon_col[1] * fade;
 				cols[i][2] = cols[i][2] * (1.0f - fade) + horizon_col[2] * fade;
@@ -1300,6 +1367,7 @@ int main( int argc, char *argv[] )
 
 
 	CompileNodeClass( nodehm, planehm );
+	MarkSkyLeavesFromShapes( shapehm, planehm );
 
 	// Register static_mesh shadow casters from _glmesh_meshtile.bin before BSP lightmap tracing
 	glmesh_buf = LoadStaticMeshBinary( "_glmesh_meshtile.bin", &glmesh_size );

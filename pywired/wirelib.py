@@ -1005,6 +1005,10 @@ class WireProject:
         sky: Optional[str] = None,
         gloom: Optional[float] = None,
         gloom_dist: Optional[float] = None,
+        mist: Optional[float] = None,
+        mist_dist: Optional[float] = None,
+        mist_color: Optional[Vec3] = None,
+        mist_height: Optional[float] = None,
         sky_light_dir: Optional[Vec3] = None,
         sky_light_color: Optional[Vec3] = None,
         horizon_color: Optional[Vec3] = None,
@@ -1022,6 +1026,14 @@ class WireProject:
             pairs.append(("FLOAT", "gloom", f"{gloom:.3f}"))
         if gloom_dist is not None:
             pairs.append(("FLOAT", "gloom_dist", f"{gloom_dist:.1f}"))
+        if mist is not None:
+            pairs.append(("FLOAT", "mist", f"{mist:.3f}"))
+        if mist_dist is not None:
+            pairs.append(("FLOAT", "mist_dist", f"{mist_dist:.1f}"))
+        if mist_color is not None:
+            pairs.append(("VEC3D", "mist_color", f"{mist_color[0]:.3f} {mist_color[1]:.3f} {mist_color[2]:.3f}"))
+        if mist_height is not None:
+            pairs.append(("FLOAT", "mist_height", f"{mist_height:.1f}"))
         if sky_light_dir is not None:
             pairs.append(("VEC3D", "sky_light_dir", f"{sky_light_dir[0]:.4f} {sky_light_dir[1]:.4f} {sky_light_dir[2]:.4f}"))
         if sky_light_color is not None:

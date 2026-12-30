@@ -254,28 +254,42 @@ def playable_height(x: float, z: float) -> float:
 
 
 def horizon_height(x: float, z: float) -> float:
-    """Continuous 3D Phobos crater mountain bowl for the sky_mesh pass (zero inner seam gaps!)."""
+    """Continuous 3D Phobos crater mountain bowl for the sky_mesh pass.
+
+    Stays strictly below y = -180 across the entire playable hull (+ coarse-grid
+    margin) so the player can never walk underneath the distant horizon mesh,
+    while remaining completely continuous (zero inner seam gaps) and sweeping
+    up into towering 3D mountain ridges just beyond the playable canyon rim.
+    """
     dx = x - HULL_CX
     dz = z - HULL_CZ
     r = math.hypot(dx, dz)
     ang = math.atan2(dz, dx)
 
-    t_bowl = _smoothstep(1800.0, 2850.0, r)
-    t_inner = _smoothstep(2400.0, 4100.0, r)
-    rim1 = math.exp(-((r - 6000.0) / 2100.0) ** 2)
-    rim2 = math.exp(-((r - 11800.0) / 3100.0) ** 2)
+    # Signed outside distance from the playable hull rectangle (half-size 2432 x 2240)
+    # plus a 350u margin so coarse ~530u horizon triangles never interpolate above y = -180
+    # anywhere inside the playable level (including Structure 3 & hull corners!).
+    ox = max(0.0, abs(dx) - (0.5 * (HULL_X1 - HULL_X0) + 350.0))
+    oz = max(0.0, abs(dz) - (0.5 * (HULL_Z1 - HULL_Z0) + 350.0))
+    d_out = math.hypot(ox, oz)
+
+    t_bowl = _smoothstep(0.0, 1800.0, d_out)
+    t_inner = _smoothstep(250.0, 2600.0, d_out)
+    rim1 = math.exp(-((r - 6800.0) / 2200.0) ** 2)
+    rim2 = math.exp(-((r - 12400.0) / 3100.0) ** 2)
 
     ridges_lg = ridged_fbm2(x / 4000.0 + 1.4, z / 4000.0 - 2.2, octaves=4, seed=2001)
     ridges_sm = ridged_fbm2(x / 1700.0 - 3.7, z / 1700.0 + 1.9, octaves=3, seed=1993)
 
     north_boost = 0.68 + 0.55 * _smoothstep(-0.35, 0.85, math.sin(ang - 0.25))
 
-    base = -80.0 + t_bowl * 540.0 + 210.0 * t_inner
-    peaks = (1550.0 * rim1 + 2500.0 * rim2) * (0.45 + 0.75 * ridges_lg) * north_boost
+    base = -180.0 + t_bowl * 620.0 + 210.0 * t_inner
+    peaks = t_bowl * (1550.0 * rim1 + 2500.0 * rim2) * (0.45 + 0.75 * ridges_lg) * north_boost
     crags = 460.0 * t_inner * ridges_sm
 
     outer_drop = 1.0 - 0.55 * _smoothstep(13000.0, 17800.0, r)
-    return (base + peaks + crags) * outer_drop - 190.0 * _smoothstep(14000.0, 17800.0, r)
+    h = (base + peaks + crags) * outer_drop - 190.0 * _smoothstep(14000.0, 17800.0, r)
+    return min(h, -180.0) if d_out <= 0.0 else h
 
 
 def _point_in_poly_xz(x: float, z: float, poly) -> bool:
@@ -851,13 +865,17 @@ def build_crater_outpost() -> WireProject:
     proj.add_sector(
         (0, 128, 0),
         name="sector_crater",
-        ambient=(0.028, 0.036, 0.052),
-        sky="sky4_dark",
-        gloom=0.16,
+        ambient=(0.032, 0.044, 0.088),
+        sky="roerich_phobos",
+        gloom=0.0,
         gloom_dist=4000.0,
-        sky_light_dir=(-0.48, -0.52, -0.70),
-        sky_light_color=(0.15, 0.20, 0.30),
-        horizon_color=(0.022, 0.030, 0.048),
+        mist=0.68,
+        mist_dist=4400.0,
+        mist_color=(0.042, 0.060, 0.145),
+        mist_height=720.0,
+        sky_light_dir=(-0.46, -0.34, -0.82),
+        sky_light_color=(0.24, 0.29, 0.44),
+        horizon_color=(0.042, 0.060, 0.145),
         horizon_dist=16800.0,
     )
 
