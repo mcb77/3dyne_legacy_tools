@@ -1009,6 +1009,7 @@ static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned ch
 		bool_t		is_sky_mesh = false;
 		int		receive_sky_light = 0;
 		int		emissive = 0;
+		int		baked_color = 0;
 
 		pair = FindHPair( shape, "tess_name" );
 		if ( !pair )
@@ -1029,6 +1030,8 @@ static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned ch
 		{
 			continue;
 		}
+		if ( (pair = FindHPair( shape, "baked_color" )) )
+			HPairCastToInt_safe( &baked_color, pair );
 
 		glmesh = FindClassType( shape, "glmesh" );
 		if ( !glmesh )
@@ -1060,6 +1063,14 @@ static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned ch
 				cols[i][1] = 0.96f;
 				cols[i][2] = 0.90f;
 			}
+			mesh_count++;
+			vert_count += num_v;
+			continue;
+		}
+
+		if ( baked_color )
+		{
+			// Preserve pre-baked per-vertex RGB colors imported from OBJ (v x y z r g b)
 			mesh_count++;
 			vert_count += num_v;
 			continue;

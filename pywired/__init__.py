@@ -45,6 +45,7 @@ from .wirelib import (
     default_artwork_dir,
     default_cdb_path,
     default_wired_bin,
+    load_atmosphere,
 )
 
 __all__ = [
@@ -92,4 +93,5 @@ __all__ = [
     "default_artwork_dir",
     "default_cdb_path",
     "default_wired_bin",
+    "load_atmosphere",
 ]

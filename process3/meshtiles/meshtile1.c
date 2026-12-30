@@ -1753,6 +1753,7 @@ typedef struct sm_tri_s
 	vec3d_t		pos[3];
 	vec3d_t		norm[3];
 	vec2d_t		uv[3];
+	vec3d_t		col[3];
 	int		group;
 } sm_tri_t;
 
@@ -1841,11 +1842,12 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 	bool_t			is_sky_mesh = ( strcmp( out_tess_name, "sky_mesh" ) == 0 );
 
 	vec3d_t		*v_buf = (vec3d_t *)malloc( sizeof( vec3d_t ) * SM_MAX_VERTS );
+	vec3d_t		*vc_buf = (vec3d_t *)malloc( sizeof( vec3d_t ) * SM_MAX_VERTS );
 	vec2d_t		*vt_buf = (vec2d_t *)malloc( sizeof( vec2d_t ) * SM_MAX_VERTS );
 	vec3d_t		*vn_buf = (vec3d_t *)malloc( sizeof( vec3d_t ) * SM_MAX_VERTS );
 	sm_tri_t	*t_buf = (sm_tri_t *)malloc( sizeof( sm_tri_t ) * SM_MAX_TRIS );
 
-	if ( !v_buf || !vt_buf || !vn_buf || !t_buf )
+	if ( !v_buf || !vc_buf || !vt_buf || !vn_buf || !t_buf )
 		Error( "out of memory for static_mesh loader\n" );
 
 	InitClassSearchIterator( &iter, at_root, (char *)at_type );
@@ -1861,6 +1863,7 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 		int		cast_shadows = is_sky_mesh ? 0 : 1;
 		int		receive_sky_light = is_sky_mesh ? 1 : 0;
 		int		emissive = 0;
+		int		has_baked_vcol = 0;
 
 		if ( is_sky_mesh )
 			strcpy( collision, "none" );
@@ -1922,7 +1925,23 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 			{
 				if ( nv < SM_MAX_VERTS )
 				{
-					sscanf( s + 2, "%f %f %f", &v_buf[nv][0], &v_buf[nv][1], &v_buf[nv][2] );
+					float cr = 1.0f, cg = 1.0f, cb = 1.0f;
+					int nread = sscanf( s + 2, "%f %f %f %f %f %f",
+						&v_buf[nv][0], &v_buf[nv][1], &v_buf[nv][2],
+						&cr, &cg, &cb );
+					if ( nread >= 6 )
+					{
+						vc_buf[nv][0] = cr;
+						vc_buf[nv][1] = cg;
+						vc_buf[nv][2] = cb;
+						has_baked_vcol = 1;
+					}
+					else
+					{
+						vc_buf[nv][0] = 1.0f;
+						vc_buf[nv][1] = 1.0f;
+						vc_buf[nv][2] = 1.0f;
+					}
 					nv++;
 				}
 			}
@@ -2003,6 +2022,7 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 						if ( iv < 1 || iv > nv )
 							Error( "static_mesh '%s': vertex index %d out of range\n", model_path, iv );
 						SM_TransformPoint( tr->pos[c], v_buf[iv - 1], scale, angles, origin );
+						Vec3dCopy( tr->col[c], vc_buf[iv - 1] );
 
 						if ( ivt >= 1 && ivt <= nvt )
 						{
@@ -2085,7 +2105,7 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 					Vec3dCopy( out_n[vi], t_buf[t].norm[c] );
 					out_uv[vi][0] = t_buf[t].uv[c][0];
 					out_uv[vi][1] = t_buf[t].uv[c][1];
-					Vec3dInit( out_col[vi], 1.0, 1.0, 1.0 );
+					Vec3dCopy( out_col[vi], t_buf[t].col[c] );
 					out_vr[vi] = vi;
 					Vec3dAddToBB( bmin, bmax, out_v[vi] );
 					vi++;
@@ -2102,6 +2122,8 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 			EasyNewInt( shape, "cast_shadows", cast_shadows );
 			EasyNewInt( shape, "receive_sky_light", receive_sky_light );
 			EasyNewInt( shape, "emissive", emissive );
+			if ( has_baked_vcol )
+				EasyNewInt( shape, "baked_color", 1 );
 			EasyNewVec3d( shape, "min", bmin );
 			EasyNewVec3d( shape, "max", bmax );
 
@@ -2127,6 +2149,7 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 	}
 
 	free( v_buf );
+	free( vc_buf );
 	free( vt_buf );
 	free( vn_buf );
 	free( t_buf );

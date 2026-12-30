@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .hobj import HObj, HPair, load_hobj, save_hobj, tokenize_hobj
 from .textures import TextureCatalog
@@ -50,6 +51,25 @@ def default_cdb_path() -> Path:
 
 def default_wired_bin() -> Path:
     return _default_workspace_root() / "build" / "tools" / "bin" / "wired"
+
+
+def load_atmosphere(preset: str, artwork_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Load unified world-atmosphere metadata for a skybox preset.
+
+    Reads `<artwork_dir>/sky/<preset>/atmosphere.json` when present, or falls
+    back to computing it directly from `pywired.roerich_sky.PALETTES[preset]`.
+    """
+    art = Path(artwork_dir) if artwork_dir is not None else default_artwork_dir()
+    json_path = art / "sky" / preset / "atmosphere.json"
+    if json_path.is_file():
+        with open(json_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    from .roerich_sky import PALETTES, compute_atmosphere_dict
+    if preset not in PALETTES:
+        raise FileNotFoundError(
+            f"Atmosphere preset '{preset}' not found at {json_path} and not in roerich_sky.PALETTES"
+        )
+    return compute_atmosphere_dict(preset, PALETTES[preset])
 
 
 def _fmt_num(val: float) -> str:
@@ -1043,6 +1063,59 @@ class WireProject:
         if horizon_dist is not None:
             pairs.append(("FLOAT", "horizon_dist", f"{horizon_dist:.1f}"))
         return self.add_archetype("sector", origin, pairs)
+
+    def apply_atmosphere(
+        self,
+        preset: str,
+        origin: Vec3 = (0.0, 128.0, 0.0),
+        name: str = "sector0",
+        artwork_dir: Optional[Path] = None,
+        add_sky_mesh: bool = True,
+        sky_mesh: Optional[str] = None,
+        sky_mesh_origin: Vec3 = (0.0, 0.0, 0.0),
+        gloom: Optional[float] = 0.0,
+        gloom_dist: Optional[float] = 4000.0,
+        ambient_scale: float = 1.0,
+        sky_light_scale: float = 1.0,
+        mist_scale: float = 1.0,
+        **sector_overrides: Any,
+    ) -> Archetype:
+        """Apply a unified Roerich-Bryce world atmosphere preset in one call.
+
+        Loads `<artwork_dir>/sky/<preset>/atmosphere.json` (which already accounts
+        for 3dyne's +180 deg sky_matrix yaw offset) and emits the synced `sector`
+        archetype (sky, ambient, directional sky_light_dir/color, outdoor mist,
+        horizon_color/dist) plus optional matching 3D `sky_mesh`.
+        """
+        meta = load_atmosphere(preset, artwork_dir=artwork_dir)
+        amb = tuple(float(c) * ambient_scale for c in meta["ambient"])
+        sl_dir = tuple(float(c) for c in meta["sky_light_dir"])
+        sl_col = tuple(float(c) * sky_light_scale for c in meta["sky_light_color"])
+        m_col = tuple(float(c) for c in meta["mist_color"])
+        h_col = tuple(float(c) for c in meta["horizon_color"])
+
+        kwargs: Dict[str, Any] = dict(
+            name=name,
+            ambient=amb,
+            sky=str(meta.get("sky", preset)),
+            gloom=gloom,
+            gloom_dist=gloom_dist,
+            mist=float(meta.get("mist", 0.72)) * mist_scale,
+            mist_dist=float(meta.get("mist_dist", 4400.0)),
+            mist_color=m_col,
+            mist_height=float(meta.get("mist_height", 620.0)),
+            sky_light_dir=sl_dir,
+            sky_light_color=sl_col,
+            horizon_color=h_col,
+            horizon_dist=float(meta.get("horizon_dist", 14000.0)),
+        )
+        kwargs.update(sector_overrides)
+        sec = self.add_sector(origin, **kwargs)
+
+        eff_mesh = sky_mesh if sky_mesh is not None else meta.get("sky_mesh")
+        if add_sky_mesh and eff_mesh:
+            self.add_sky_mesh(str(eff_mesh), origin=sky_mesh_origin)
+        return sec
 
     def add_psys(self, origin: Vec3, style: str = "fire2") -> Archetype:
         return self.add_archetype("psys", origin, [("STRING", "style", style)])

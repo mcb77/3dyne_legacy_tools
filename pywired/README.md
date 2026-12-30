@@ -62,15 +62,20 @@ Generates seamless 512×512 6-face cubemaps (`lt, ft, rt, bk, up, dn`) and match
 python3 3dyne_legacy_tools/pywired/roerich_sky.py \
   --preset bryce4_dark --preview-only --preview /tmp/preview.png
 
-# Full 512x512 cubemap + matching 3D sky_mesh .obj
+# Full 512x512 cubemap + atmosphere.json + Roerich-painted 3D sky_mesh .obj
 python3 3dyne_legacy_tools/pywired/roerich_sky.py \
-  --preset roerich_monolith \
-  --out-dir 3dyne_legacy_artwork/sky/roerich_monolith \
-  --export-sky-mesh 3dyne_legacy_artwork/models/static/roerich_monolith_horizon.obj
+  --preset roerich_shambhala \
+  --out-dir 3dyne_legacy_artwork/sky/roerich_shambhala \
+  --export-sky-mesh 3dyne_legacy_artwork/models/static/horizon_roerich_shambhala.obj
 
-# Available presets:
-#   bryce4_dark, bryce4_bright, roerich_monolith,
-#   roerich_phobos, roerich_dawn, roerich_tibet, roerich_end
+# Available presets (each emits sky/<preset>/atmosphere.json for proj.apply_atmosphere()):
+#   bryce4_dark, bryce4_bright, bryce_eclipse,
+#   roerich_monolith, roerich_phobos, roerich_dawn,
+#   roerich_tibet, roerich_end, roerich_shambhala, roerich_storm
 # Terrain style overrides (--terrain-style):
 #   monolith | roerich_massif | himalaya | obelisk_plain
+
+# Rebuild panoramic outpost with any unified atmosphere preset:
+PYTHONPATH=3dyne_legacy_tools python3 3dyne_legacy_tools/pywired/examples/shambhala_ridge.py \
+  --atmosphere roerich_shambhala
 ```

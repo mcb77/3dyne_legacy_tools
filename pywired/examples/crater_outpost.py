@@ -380,7 +380,7 @@ def generate_terrain_objs(artwork_dir: Path) -> Tuple[int, int, int]:
     return n_play, n_horiz, n_lava
 
 
-def build_crater_outpost() -> WireProject:
+def build_crater_outpost(atmosphere: str | None = None, horizon_model: str = "models/static/crater_horizon.obj") -> WireProject:
     proj = WireProject()
 
     # Palette: weathered Phobos brutalist concrete/steel vs dark basalt canyon & magma
@@ -754,7 +754,7 @@ def build_crater_outpost() -> WireProject:
         emissive=True,
     )
     proj.add_sky_mesh(
-        "models/static/crater_horizon.obj",
+        horizon_model,
         origin=(0, 0, 0),
     )
 
@@ -862,25 +862,35 @@ def build_crater_outpost() -> WireProject:
     # =========================================================================
     proj.add_player_start((-760, 544, -1120), direction=(0.56, -0.30, 0.77))
 
-    proj.add_sector(
-        (0, 128, 0),
-        name="sector_crater",
-        ambient=(0.032, 0.044, 0.088),
-        sky="roerich_phobos",
-        gloom=0.0,
-        gloom_dist=4000.0,
-        mist=0.68,
-        mist_dist=4400.0,
-        mist_color=(0.042, 0.060, 0.145),
-        mist_height=720.0,
-        # Note: r_sky.cpp rotates sky_matrix by (longitude + 180 deg), so roerich_phobos's
-        # skybox moon at (+0.46, +0.34, +0.82) appears in world direction (-0.46, +0.34, -0.82).
-        # sky_light_dir is ray travel direction (-world_moon_to) = (+0.46, -0.34, +0.82).
-        sky_light_dir=(0.46, -0.34, 0.82),
-        sky_light_color=(0.24, 0.29, 0.44),
-        horizon_color=(0.042, 0.060, 0.145),
-        horizon_dist=16800.0,
-    )
+    if atmosphere:
+        proj.apply_atmosphere(
+            atmosphere,
+            origin=(0, 128, 0),
+            name="sector_crater",
+            add_sky_mesh=False,
+            mist_scale=0.72,
+            horizon_dist=16800.0,
+        )
+    else:
+        proj.add_sector(
+            (0, 128, 0),
+            name="sector_crater",
+            ambient=(0.032, 0.044, 0.088),
+            sky="roerich_phobos",
+            gloom=0.0,
+            gloom_dist=4000.0,
+            mist=0.68,
+            mist_dist=4400.0,
+            mist_color=(0.042, 0.060, 0.145),
+            mist_height=720.0,
+            # Note: r_sky.cpp rotates sky_matrix by (longitude + 180 deg), so roerich_phobos's
+            # skybox moon at (+0.46, +0.34, +0.82) appears in world direction (-0.46, +0.34, -0.82).
+            # sky_light_dir is ray travel direction (-world_moon_to) = (+0.46, -0.34, +0.82).
+            sky_light_dir=(0.46, -0.34, 0.82),
+            sky_light_color=(0.24, 0.29, 0.44),
+            horizon_color=(0.042, 0.060, 0.145),
+            horizon_dist=16800.0,
+        )
 
     # --- Structure 1 Exterior & Interior ---
     proj.add_light((-168, 108, -328), value=210, color=(1.0, 0.72, 0.36), style="pulse_soft")
@@ -975,6 +985,8 @@ def build_crater_outpost() -> WireProject:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Generate extended crater_outpost OBJs and .wire")
     ap.add_argument("--out-wire", default="/tmp/crater_outpost/crater_outpost.wire")
+    ap.add_argument("--atmosphere", default=None,
+                    help="Optional unified Roerich-Bryce preset (e.g. roerich_shambhala, roerich_storm, bryce_eclipse)")
     ap.add_argument("--export-ref-obj", default="", help="Optional path to export BSP reference .obj for Blender")
     args = ap.parse_args()
 
@@ -982,7 +994,25 @@ def main() -> int:
     n_play, n_horiz, n_lava = generate_terrain_objs(art_dir)
     print(f"Generated terrain OBJs: crater_playable.obj ({n_play} tris), crater_horizon.obj ({n_horiz} tris), crater_lava.obj ({n_lava} tris)")
 
-    proj = build_crater_outpost()
+    horizon_model = "models/static/crater_horizon.obj"
+    if args.atmosphere:
+        from pywired.roerich_sky import PALETTES, export_matching_sky_mesh_obj
+        if args.atmosphere in PALETTES:
+            h_rel = f"models/static/horizon_crater_{args.atmosphere}.obj"
+            n_painted = export_matching_sky_mesh_obj(
+                art_dir / h_rel,
+                PALETTES[args.atmosphere],
+                seed=1998,
+                hull_box=(HULL_X0, HULL_X1, HULL_Z0, HULL_Z1),
+                height_scale=460.0,
+                base_y=-240.0,
+                rise_dist=3200.0,
+                bake_vcol=True,
+            )
+            print(f"Generated Roerich-painted 3D sky_mesh: {h_rel} ({n_painted} tris)")
+            horizon_model = h_rel
+
+    proj = build_crater_outpost(atmosphere=args.atmosphere, horizon_model=horizon_model)
     cat = TextureCatalog(art_dir)
     rep = proj.validate(cat)
     for w in rep.warnings:

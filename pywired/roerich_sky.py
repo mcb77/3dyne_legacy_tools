@@ -26,10 +26,11 @@ optional equirectangular panoramic preview PNG.
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import struct
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 from PIL import Image
@@ -114,6 +115,20 @@ def _smax(a: np.ndarray, b: np.ndarray, k: float) -> np.ndarray:
     """Polynomial smooth maximum for organic overlapping Bryce mountain domes."""
     h = np.maximum(k - np.abs(a - b), 0.0) / k
     return np.maximum(a, b) + h * h * k * 0.25
+
+
+def _tempera_step(x: np.ndarray, bands: float = 4.5, sharpness: float = 0.42) -> np.ndarray:
+    """
+    Nicholas Roerich tempera planar-facet tonal stepping:
+    organizes smooth light gradients into bold, sculptural painterly registers
+    without harsh 8-bit posterization.
+    """
+    xc = np.clip(x, 0.0, 1.0)
+    s = xc * bands
+    f = np.floor(s)
+    frac = s - f
+    stepped = (f + _smoothstep(0.16, 0.84, frac)) / bands
+    return xc * (1.0 - sharpness) + stepped * sharpness
 
 
 # ---------------------------------------------------------------------------
@@ -360,6 +375,160 @@ def eval_terrain_height(x: np.ndarray, z: np.ndarray, style: str, seed: int, det
 # 3D Raymarching + Shading Engine
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Shared Roerich-Bryce Terrain Point Shader (used by 2D raymarch & 3D sky_mesh)
+# ---------------------------------------------------------------------------
+
+def shade_terrain_points(
+    hx: np.ndarray,
+    hy: np.ndarray,
+    hz: np.ndarray,
+    nx: np.ndarray,
+    ny: np.ndarray,
+    nz: np.ndarray,
+    tf: np.ndarray,
+    hdx: np.ndarray,
+    hdy: np.ndarray,
+    hdz: np.ndarray,
+    pal: dict,
+    seed: int,
+    cast_shadows: bool = True,
+) -> np.ndarray:
+    """
+    Evaluate full Roerich-Bryce terrain shading (directional light, optional
+    12-step cast shadows, tempera planar stepping, 3-band chromatic depth,
+    snow-line marbling, ridge rim light, and stratified atmospheric perspective).
+    Coordinates (hx, hy, hz) and ray dir (hdx, hdy, hdz) are in skybox km space.
+    """
+    style = pal.get("terrain_style", "roerich_massif")
+    use_tempera = bool(pal.get("tempera", False))
+
+    # Directional light & optional 12-step cast shadow march
+    light_v = np.array(pal["moon_to"], dtype=np.float32)
+    light_v /= np.linalg.norm(light_v)
+    ndotl = np.clip(nx * light_v[0] + ny * light_v[1] + nz * light_v[2], 0.0, 1.0)
+
+    shadow = np.ones_like(tf, dtype=np.float32)
+    if cast_shadows:
+        st_steps = np.geomspace(0.18, 9.0, 12).astype(np.float32)
+        sh_str = float(pal.get("shadow_strength", 0.85))
+        for st in st_steps:
+            sx = hx + light_v[0] * st
+            sy = hy + light_v[1] * st + 0.05
+            sz = hz + light_v[2] * st
+            sh = eval_terrain_height(sx, sz, style, seed, detail=False)
+            occ = _smoothstep(-0.02, 0.28, sh - sy)
+            shadow = np.minimum(shadow, 1.0 - occ * sh_str)
+
+    # Soft hemisphere ambient fill (stronger on overcast Bryce skies!)
+    hemi_fill = float(pal.get("hemi_fill", 0.12))
+    lit_amt = np.clip(ndotl * shadow * 1.25 + hemi_fill * (0.45 + 0.55 * ny), 0.0, 1.0)
+    if use_tempera:
+        lit_amt = _smoothstep(0.04, 0.86, lit_amt)
+        lit_amt = _tempera_step(
+            lit_amt,
+            bands=float(pal.get("tempera_bands", 4.5)),
+            sharpness=float(pal.get("tempera_sharpness", 0.44)),
+        )
+    elif style != "monolith":
+        lit_amt = _smoothstep(0.05, 0.84, lit_amt)
+
+    # Rock mottling, geological strata & tempera canvas/pigment tooth
+    mottle = fbm2(hx * 0.95 + 1.7, hz * 0.95 - 3.3, octaves=4, seed=seed + 607)
+    strata_tex = fbm2(hx * 0.55 + hz * 0.35, hy * 2.8, octaves=4, seed=seed + 677)
+    rock_vein = fbm2(hx * 1.85 - hy * 0.9, hz * 1.85 + hy * 0.9, octaves=4, seed=seed + 733)
+
+    snow_base_y = float(pal.get("snow_line", 1.85))
+    snow_slope = float(pal.get("snow_slope", 0.34))
+    snow_line = snow_base_y + 0.85 * (mottle - 0.5) + 0.45 * (strata_tex - 0.5)
+    if style != "monolith":
+        snow_line -= 0.45 * _smoothstep(8.0, 28.0, tf)
+    snow_mask = _smoothstep(snow_line - 0.55, snow_line + 0.65, hy) * _smoothstep(snow_slope, snow_slope + 0.38, ny)
+    if style == "monolith":
+        patch = _smoothstep(0.28, 0.72, mottle * 0.55 + rock_vein * 0.45)
+        snow_mask = np.clip(snow_mask * (0.20 + 1.15 * patch), 0.0, 1.0)
+        dark_crag = _smoothstep(0.58, 0.82, rock_vein) * (1.0 - ny * 0.5)
+        snow_mask *= (1.0 - 0.65 * dark_crag)
+    elif use_tempera:
+        # Crisp painted snow-mantle edges & dramatic exposed shadowed rock ribs
+        snow_mask = _smoothstep(0.22, 0.74, snow_mask + 0.14 * (mottle - 0.5))
+
+    # Base rock & snow colors (with optional 3-band Roerich chromatic depth!)
+    if use_tempera and "band_near_shadow" in pal:
+        b_mid_t = _smoothstep(float(pal.get("band_mid_start", 5.5)), float(pal.get("band_mid_end", 13.0)), tf)
+        b_far_t = _smoothstep(float(pal.get("band_far_start", 13.5)), float(pal.get("band_far_end", 24.5)), tf)
+        sh_near = np.array(pal["band_near_shadow"], dtype=np.float32)
+        sh_mid = np.array(pal["band_mid_shadow"], dtype=np.float32)
+        sh_far = np.array(pal["band_far_shadow"], dtype=np.float32)
+        lt_near = np.array(pal["band_near_lit"], dtype=np.float32)
+        lt_mid = np.array(pal["band_mid_lit"], dtype=np.float32)
+        lt_far = np.array(pal["band_far_lit"], dtype=np.float32)
+
+        rock_sh = sh_near * (1.0 - b_mid_t)[..., None] + sh_mid * b_mid_t[..., None]
+        rock_sh = rock_sh * (1.0 - b_far_t)[..., None] + sh_far * b_far_t[..., None]
+        rock_lt = lt_near * (1.0 - b_mid_t)[..., None] + lt_mid * b_mid_t[..., None]
+        rock_lt = rock_lt * (1.0 - b_far_t)[..., None] + lt_far * b_far_t[..., None]
+
+        # Subtle tempera pigment brush-tooth variation
+        tooth = 0.88 + 0.24 * (strata_tex * 0.6 + rock_vein * 0.4)
+        l_t = np.clip(lit_amt * tooth, 0.0, 1.0)[..., None]
+        rock_col = rock_sh * (1.0 - l_t) + rock_lt * l_t
+    else:
+        rock_var = 0.68 + 0.64 * (strata_tex * 0.55 + rock_vein * 0.45) if style == "monolith" else (0.82 + 0.36 * strata_tex)
+        rock_col = _lerp3(pal["mtn_rock_shadow"], pal["mtn_rock_lit"], np.clip(lit_amt * rock_var, 0.0, 1.0))
+
+    snow_col = _lerp3(pal["mtn_snow_shadow"], pal["mtn_snow_lit"], np.clip(lit_amt * (0.84 + 0.32 * mottle), 0.0, 1.0))
+    col = rock_col * (1.0 - snow_mask)[..., None] + snow_col * snow_mask[..., None]
+
+    # Foreground dark undulating plain tint (distinct from high monolith rock!)
+    plain_col = pal.get("plain_color", None)
+    if plain_col is not None:
+        plain_t = 1.0 - _smoothstep(0.16, 0.46, hy)
+        p_shade = (0.48 + 0.72 * lit_amt) * (0.76 + 0.48 * mottle)
+        p_rgb = np.array(plain_col, dtype=np.float32) * p_shade[..., None]
+        col = col * (1.0 - plain_t)[..., None] + p_rgb * plain_t[..., None]
+
+    # Luminous high-ridge rim light (Roerich's signature glowing Himalayan crests)
+    rim_amt = float(pal.get("rim_strength", 0.22))
+    if rim_amt > 0.0:
+        ridge_rim = _smoothstep(1.8, 5.0, hy) * (0.25 + 0.75 * lit_amt)
+        if use_tempera:
+            # Extra crisp summit rim highlight where snow/crest catches low sun
+            crest = _smoothstep(0.35, 0.85, snow_mask) * _smoothstep(0.25, 0.85, ndotl * shadow)
+            ridge_rim = np.clip(ridge_rim + 0.45 * crest, 0.0, 1.35)
+        col += np.array(pal["mtn_rim"], dtype=np.float32) * (ridge_rim * rim_amt)[..., None]
+
+    # --- Stratified Atmospheric Perspective & Crisp Bryce Haze ---
+    mist_start = float(pal.get("mist_start", 3.0))
+    mist_end = float(pal.get("mist_end", 26.0 if style == "monolith" else 34.0))
+    valley_scale = float(pal.get("valley_mist_strength", 0.50))
+    dist_scale = float(pal.get("dist_mist_strength", 0.76))
+    haze_power = float(pal.get("haze_power", 1.0))
+
+    dist_t = np.power(_smoothstep(mist_start, mist_end, tf), haze_power)
+    valley_mist = np.exp(-np.maximum(hy - 0.12, 0.0) * float(pal.get("valley_decay", 0.78))) * _smoothstep(mist_start + 1.0, mist_start + 8.5, tf)
+
+    az = np.arctan2(hdx, hdz)
+    light_az = math.atan2(float(light_v[0]), float(light_v[2]))
+    az_align = 0.5 + 0.5 * np.cos(az - light_az)
+
+    mist_near = np.array(pal["mist_near"], dtype=np.float32)
+    mist_far = _lerp3(pal["mist_far_cool"], pal["mist_far_warm"], np.power(az_align, 1.5))
+    atm_col = mist_near * (1.0 - dist_t)[..., None] + mist_far * dist_t[..., None]
+
+    peak_clarity = 1.0 - float(pal.get("peak_clarity", 0.38)) * _smoothstep(2.2, 5.6, hy)
+    fog_amt = np.clip(dist_t * dist_scale * peak_clarity + valley_mist * valley_scale, 0.0, 0.92)
+    near_clear = _smoothstep(mist_start * 0.75, mist_start + 2.8, tf)
+    fog_amt *= near_clear
+    col = col * (1.0 - fog_amt)[..., None] + atm_col * fog_amt[..., None]
+
+    if plain_col is None:
+        low_t = _smoothstep(-0.015, -0.11, np.arcsin(np.clip(hdy, -1.0, 1.0)))
+        col = col * (1.0 - low_t)[..., None] + np.array(pal["ground_mist"], dtype=np.float32) * low_t[..., None]
+
+    return np.clip(col, 0.0, 1.0)
+
+
 def raymarch_mountains(
     dirs: np.ndarray,
     pal: dict,
@@ -451,8 +620,6 @@ def raymarch_mountains(
     ny = np.ones_like(nx, dtype=np.float32)
 
     if style == "monolith":
-        # Bryce 3D procedural granite micro-bump & horizontal rock-ledge normal perturbation!
-        # Gives tactile weathered stone/snow detail on steep dome flanks without jagged silhouettes.
         be = np.float32(0.06)
         b0 = (
             fbm2(hx * 1.6 + hy * 0.7, hz * 1.6 - hy * 0.7, octaves=4, seed=seed + 911) * 0.65
@@ -480,96 +647,9 @@ def raymarch_mountains(
     ny /= nlen
     nz /= nlen
 
-    # Directional light & 12-step cast shadow march
-    light_v = np.array(pal["moon_to"], dtype=np.float32)
-    light_v /= np.linalg.norm(light_v)
-    ndotl = np.clip(nx * light_v[0] + ny * light_v[1] + nz * light_v[2], 0.0, 1.0)
-
-    shadow = np.ones_like(tf, dtype=np.float32)
-    st_steps = np.geomspace(0.18, 9.0, 12).astype(np.float32)
-    for st in st_steps:
-        sx = hx + light_v[0] * st
-        sy = hy + light_v[1] * st + 0.05
-        sz = hz + light_v[2] * st
-        sh = eval_terrain_height(sx, sz, style, seed, detail=False)
-        occ = _smoothstep(-0.02, 0.28, sh - sy)
-        shadow = np.minimum(shadow, 1.0 - occ * float(pal.get("shadow_strength", 0.85)))
-
-    # Soft hemisphere ambient fill (stronger on overcast Bryce skies!)
-    hemi_fill = float(pal.get("hemi_fill", 0.12))
-    lit_amt = np.clip(ndotl * shadow * 1.25 + hemi_fill * (0.45 + 0.55 * ny), 0.0, 1.0)
-    if style != "monolith":
-        # Roerich sculptural planar sharpening
-        lit_amt = _smoothstep(0.05, 0.84, lit_amt)
-
-    # Rock mottling & snow/frost layering
-    mottle = fbm2(hx * 0.95 + 1.7, hz * 0.95 - 3.3, octaves=4, seed=seed + 607)
-    strata_tex = fbm2(hx * 0.55 + hz * 0.35, hy * 2.8, octaves=4, seed=seed + 677)
-    rock_vein = fbm2(hx * 1.85 - hy * 0.9, hz * 1.85 + hy * 0.9, octaves=4, seed=seed + 733)
-
-    snow_base_y = float(pal.get("snow_line", 1.85))
-    snow_slope = float(pal.get("snow_slope", 0.34))
-    snow_line = snow_base_y + 0.85 * (mottle - 0.5) + 0.45 * (strata_tex - 0.5)
-    if style != "monolith":
-        snow_line -= 0.45 * _smoothstep(8.0, 28.0, tf)
-    snow_mask = _smoothstep(snow_line - 0.55, snow_line + 0.65, hy) * _smoothstep(snow_slope, snow_slope + 0.38, ny)
-    if style == "monolith":
-        # High-contrast Bryce mottled granite-vs-snow marbling across the dome flanks (like sky4_bright!)
-        patch = _smoothstep(0.28, 0.72, mottle * 0.55 + rock_vein * 0.45)
-        snow_mask = np.clip(snow_mask * (0.20 + 1.15 * patch), 0.0, 1.0)
-        # Exposed dark weathered stone ledges cutting through the snow!
-        dark_crag = _smoothstep(0.58, 0.82, rock_vein) * (1.0 - ny * 0.5)
-        snow_mask *= (1.0 - 0.65 * dark_crag)
-
-    # Foreground dark undulating plain tint (distinct from high monolith rock!)
-    plain_col = pal.get("plain_color", None)
-    rock_var = 0.68 + 0.64 * (strata_tex * 0.55 + rock_vein * 0.45) if style == "monolith" else (0.82 + 0.36 * strata_tex)
-    rock_col = _lerp3(pal["mtn_rock_shadow"], pal["mtn_rock_lit"], np.clip(lit_amt * rock_var, 0.0, 1.0))
-    snow_col = _lerp3(pal["mtn_snow_shadow"], pal["mtn_snow_lit"], np.clip(lit_amt * (0.84 + 0.32 * mottle), 0.0, 1.0))
-    col = rock_col * (1.0 - snow_mask)[..., None] + snow_col * snow_mask[..., None]
-
-    if plain_col is not None:
-        # Crisp transition from undulating basalt plain into steep monolith rock (no milky band!)
-        plain_t = 1.0 - _smoothstep(0.16, 0.46, hy)
-        p_shade = (0.48 + 0.72 * lit_amt) * (0.76 + 0.48 * mottle)
-        p_rgb = np.array(plain_col, dtype=np.float32) * p_shade[..., None]
-        col = col * (1.0 - plain_t)[..., None] + p_rgb * plain_t[..., None]
-
-    # Subtle high-ridge rim light
-    rim_amt = float(pal.get("rim_strength", 0.22))
-    if rim_amt > 0.0:
-        ridge_rim = _smoothstep(1.8, 5.0, hy) * (0.25 + 0.75 * lit_amt)
-        col += np.array(pal["mtn_rim"], dtype=np.float32) * (ridge_rim * rim_amt)[..., None]
-
-    # --- Stratified Atmospheric Perspective & Crisp Bryce Haze ---
-    mist_start = float(pal.get("mist_start", 3.0))
-    mist_end = float(pal.get("mist_end", 26.0 if style == "monolith" else 34.0))
-    valley_scale = float(pal.get("valley_mist_strength", 0.50))
-    dist_scale = float(pal.get("dist_mist_strength", 0.76))
-    haze_power = float(pal.get("haze_power", 1.0))
-
-    dist_t = np.power(_smoothstep(mist_start, mist_end, tf), haze_power)
-    valley_mist = np.exp(-np.maximum(hy - 0.12, 0.0) * float(pal.get("valley_decay", 0.78))) * _smoothstep(mist_start + 1.0, mist_start + 8.5, tf)
-
-    az = np.arctan2(hdx, hdz)
-    light_az = math.atan2(float(light_v[0]), float(light_v[2]))
-    az_align = 0.5 + 0.5 * np.cos(az - light_az)
-
-    mist_near = np.array(pal["mist_near"], dtype=np.float32)
-    mist_far = _lerp3(pal["mist_far_cool"], pal["mist_far_warm"], np.power(az_align, 1.5))
-    atm_col = mist_near * (1.0 - dist_t)[..., None] + mist_far * dist_t[..., None]
-
-    peak_clarity = 1.0 - float(pal.get("peak_clarity", 0.38)) * _smoothstep(2.2, 5.6, hy)
-    fog_amt = np.clip(dist_t * dist_scale * peak_clarity + valley_mist * valley_scale, 0.0, 0.92)
-    # Keep foreground monoliths & plain razor-crisp (zero milky blur on near rock!)
-    near_clear = _smoothstep(mist_start * 0.75, mist_start + 2.8, tf)
-    fog_amt *= near_clear
-    col = col * (1.0 - fog_amt)[..., None] + atm_col * fog_amt[..., None]
-
-    # Blend far-downward rays cleanly into ground_mist if no textured plain requested
-    if plain_col is None:
-        low_t = _smoothstep(-0.015, -0.11, np.arcsin(np.clip(hdy, -1.0, 1.0)))
-        col = col * (1.0 - low_t)[..., None] + np.array(pal["ground_mist"], dtype=np.float32) * low_t[..., None]
+    col = shade_terrain_points(
+        hx, hy, hz, nx, ny, nz, tf, hdx, hdy, hdz, pal, seed=seed, cast_shadows=True
+    )
 
     cand_indices = np.nonzero(cand)
     out_rgb[cand_indices[0][h_idx], cand_indices[1][h_idx]] = col
@@ -854,6 +934,173 @@ PALETTES: Dict[str, dict] = {
         "t_max": 28.0,
         "max_ray_dy": 0.32,
     },
+    "roerich_shambhala": {
+        # Masterwork Nicholas Roerich 'Song of Shambhala' / Himalayan Twilight:
+        # Cerulean-turquoise zenith melting into molten saffron-amber & coral-rose horizon,
+        # planar tempera-stepped peaks with 3-band chromatic depth:
+        #   Near ridges: deep plum-indigo shadows & warm burnt-ochre sunlit rock
+        #   Mid massifs: vivid lapis-ultramarine & amethyst-violet planes
+        #   Far Himalayan spires: luminous rose-gold & glacier-white crests above lavender mist!
+        "terrain_style": "roerich_massif",
+        "sky_style": "twilight_roerich",
+        "tempera": True,
+        "tempera_bands": 4.5,
+        "tempera_sharpness": 0.46,
+        "show_moon": True,
+        "moon_to": (0.52, 0.26, 0.81),
+        "zenith": (0.028, 0.138, 0.285),
+        "mid_sky": (0.085, 0.285, 0.425),
+        "horizon_cool": (0.310, 0.340, 0.485),
+        "horizon_twilight": (0.900, 0.405, 0.310),
+        "horizon_gold": (1.000, 0.700, 0.280),
+        "ground_mist": (0.115, 0.115, 0.265),
+        "cloud_dark": (0.125, 0.140, 0.295),
+        "cloud_lit": (0.920, 0.530, 0.335),
+        "cloud_rim": (1.000, 0.835, 0.485),
+        "moon_color": (1.00, 0.93, 0.76),
+        "moon_halo": (0.76, 0.40, 0.22),
+        "star_density": 0.28,
+        "hemi_fill": 0.15,
+        "shadow_strength": 0.88,
+        "snow_line": 1.92,
+        "snow_slope": 0.30,
+        "rim_strength": 0.28,
+        "mtn_rock_shadow": (0.068, 0.072, 0.245),
+        "mtn_rock_lit": (0.520, 0.300, 0.340),
+        # 3-band Roerich chromatic depth pigment chords
+        "band_near_shadow": (0.072, 0.052, 0.175),
+        "band_near_lit": (0.560, 0.315, 0.235),
+        "band_mid_shadow": (0.068, 0.108, 0.345),
+        "band_mid_lit": (0.495, 0.295, 0.485),
+        "band_far_shadow": (0.155, 0.175, 0.445),
+        "band_far_lit": (0.885, 0.520, 0.460),
+        "band_mid_start": 5.5,
+        "band_mid_end": 12.5,
+        "band_far_start": 13.0,
+        "band_far_end": 23.5,
+        "mtn_snow_shadow": (0.205, 0.235, 0.520),
+        "mtn_snow_lit": (1.000, 0.840, 0.640),
+        "mtn_rim": (1.00, 0.66, 0.36),
+        "mist_near": (0.115, 0.135, 0.310),
+        "mist_far_cool": (0.240, 0.255, 0.495),
+        "mist_far_warm": (0.720, 0.405, 0.365),
+        "mist_start": 3.8,
+        "mist_end": 30.0,
+        "dist_mist_strength": 0.68,
+        "valley_mist_strength": 0.48,
+        "valley_decay": 0.82,
+        "peak_clarity": 0.48,
+        "world_ambient": (0.105, 0.112, 0.185),
+        "world_sky_light_color": (0.88, 0.64, 0.46),
+        "world_mist_dist": 4600.0,
+        "world_mist_height": 640.0,
+    },
+    "roerich_storm": {
+        # Brooding Himalayan Thunderhead (Roerich 'Sanctuaries & Citadels' storm study):
+        # Deep emerald-slate storm canopy, icy glacier-cyan lightning break at the horizon,
+        # obsidian-teal foreground ridges, saturated Prussian-blue mid slopes,
+        # stark electric silver-white snow spires cutting through dark turquoise mist!
+        "terrain_style": "roerich_massif",
+        "sky_style": "overcast_bryce",
+        "tempera": True,
+        "tempera_bands": 4.2,
+        "tempera_sharpness": 0.44,
+        "show_moon": False,
+        "moon_to": (-0.54, 0.28, 0.79),
+        "zenith": (0.025, 0.068, 0.095),
+        "mid_sky": (0.048, 0.125, 0.175),
+        "horizon_cool": (0.095, 0.220, 0.295),
+        "horizon_twilight": (0.220, 0.435, 0.495),
+        "horizon_gold": (0.580, 0.840, 0.880),
+        "ground_mist": (0.048, 0.095, 0.145),
+        "cloud_dark": (0.022, 0.052, 0.088),
+        "cloud_lit": (0.135, 0.255, 0.325),
+        "cloud_rim": (0.520, 0.785, 0.835),
+        "moon_color": (0.86, 0.96, 1.00),
+        "moon_halo": (0.18, 0.42, 0.48),
+        "star_density": 0.0,
+        "hemi_fill": 0.16,
+        "shadow_strength": 0.88,
+        "snow_line": 1.80,
+        "snow_slope": 0.28,
+        "rim_strength": 0.26,
+        "mtn_rock_shadow": (0.025, 0.055, 0.115),
+        "mtn_rock_lit": (0.165, 0.295, 0.385),
+        "band_near_shadow": (0.022, 0.048, 0.078),
+        "band_near_lit": (0.145, 0.235, 0.265),
+        "band_mid_shadow": (0.028, 0.078, 0.185),
+        "band_mid_lit": (0.175, 0.345, 0.485),
+        "band_far_shadow": (0.068, 0.155, 0.285),
+        "band_far_lit": (0.385, 0.625, 0.725),
+        "band_mid_start": 5.0,
+        "band_mid_end": 12.0,
+        "band_far_start": 12.5,
+        "band_far_end": 23.0,
+        "mtn_snow_shadow": (0.105, 0.215, 0.345),
+        "mtn_snow_lit": (0.820, 0.945, 0.985),
+        "mtn_rim": (0.62, 0.90, 0.96),
+        "mist_near": (0.058, 0.125, 0.195),
+        "mist_far_cool": (0.115, 0.245, 0.345),
+        "mist_far_warm": (0.340, 0.560, 0.625),
+        "mist_start": 4.2,
+        "mist_end": 27.0,
+        "dist_mist_strength": 0.72,
+        "valley_mist_strength": 0.44,
+        "valley_decay": 0.85,
+        "peak_clarity": 0.44,
+        "world_ambient": (0.070, 0.108, 0.145),
+        "world_sky_light_color": (0.58, 0.78, 0.86),
+        "world_mist_dist": 4200.0,
+        "world_mist_height": 620.0,
+    },
+    "bryce_eclipse": {
+        # Surreal Bryce 3D Solar Eclipse over Obsidian Monoliths:
+        # Deep indigo-black velvet sky, blazing pearlescent-copper solar eclipse corona
+        # + tilted planetary ring arc, crisp stars, dark smooth monolith domes rim-lit
+        # in molten copper-violet!
+        "terrain_style": "monolith",
+        "sky_style": "eclipse_bryce",
+        "tempera": False,
+        "show_moon": True,
+        "moon_to": (0.40, 0.40, 0.82),
+        "zenith": (0.008, 0.008, 0.028),
+        "mid_sky": (0.032, 0.024, 0.088),
+        "horizon_cool": (0.095, 0.062, 0.165),
+        "horizon_twilight": (0.365, 0.165, 0.225),
+        "horizon_gold": (0.720, 0.365, 0.195),
+        "ground_mist": (0.042, 0.028, 0.068),
+        "cloud_dark": (0.025, 0.018, 0.058),
+        "cloud_lit": (0.320, 0.165, 0.245),
+        "cloud_rim": (0.860, 0.490, 0.285),
+        "moon_color": (1.00, 0.86, 0.64),
+        "moon_halo": (0.68, 0.34, 0.20),
+        "star_density": 1.15,
+        "hemi_fill": 0.10,
+        "shadow_strength": 0.90,
+        "snow_line": 2.65,
+        "snow_slope": 0.34,
+        "rim_strength": 0.34,
+        "plain_color": (0.085, 0.062, 0.095),
+        "mtn_rock_shadow": (0.022, 0.016, 0.055),
+        "mtn_rock_lit": (0.285, 0.165, 0.245),
+        "mtn_snow_shadow": (0.085, 0.068, 0.165),
+        "mtn_snow_lit": (0.640, 0.440, 0.420),
+        "mtn_rim": (0.96, 0.52, 0.28),
+        "mist_near": (0.068, 0.045, 0.125),
+        "mist_far_cool": (0.135, 0.085, 0.215),
+        "mist_far_warm": (0.440, 0.205, 0.215),
+        "mist_start": 5.2,
+        "mist_end": 23.0,
+        "haze_power": 0.85,
+        "dist_mist_strength": 0.78,
+        "valley_mist_strength": 0.26,
+        "valley_decay": 0.95,
+        "peak_clarity": 0.36,
+        "world_ambient": (0.075, 0.055, 0.105),
+        "world_sky_light_color": (0.82, 0.48, 0.34),
+        "world_mist_dist": 4400.0,
+        "world_mist_height": 580.0,
+    },
 }
 
 
@@ -945,6 +1192,75 @@ def evaluate_sky(dirs: np.ndarray, pal: dict, seed: int = 1998) -> np.ndarray:
         # Smooth blend into misty horizon band near el = 0
         cloud_mask = _smoothstep(-0.02, 0.14, dy)
         col = col * (1.0 - cloud_mask * 0.88)[..., None] + c_col * (cloud_mask * 0.88)[..., None]
+
+    elif sky_style == "eclipse_bryce":
+        # Surreal Bryce 3D Solar Eclipse sky: twilight copper-violet horizon band,
+        # rich starfield, dramatic tilted planetary ring arc, black eclipsed sun disc
+        # with blazing pearlescent-amber corona streamers!
+        twi_band = np.exp(-np.power((el - 0.04) / 0.12, 2.0)) * (0.45 + 0.55 * az_align)
+        gold_band = np.exp(-np.power((el - 0.02) / 0.07, 2.0)) * np.power(az_align, 2.4)
+        col = col * (1.0 - 0.65 * twi_band)[..., None] + np.array(pal["horizon_twilight"], dtype=np.float32) * (0.65 * twi_band)[..., None]
+        col += np.array(pal["horizon_gold"], dtype=np.float32) * (0.42 * gold_band)[..., None]
+
+        # Crisp starfield
+        star_vis = _smoothstep(0.05, 0.28, dy) * float(pal.get("star_density", 1.0))
+        for scale, thresh, boost in ((115.0, 0.9964, 0.98), (210.0, 0.9975, 0.58)):
+            sx = np.floor(dx * scale)
+            sy = np.floor(dy * scale)
+            sz = np.floor(dz * scale)
+            h_s = _hash3(sx, sy, sz, seed + int(scale))
+            fx = (dx * scale - sx) - 0.5
+            fy = (dy * scale - sy) - 0.5
+            fz = (dz * scale - sz) - 0.5
+            r2 = fx * fx + fy * fy + fz * fz
+            bright = np.clip((h_s - thresh) / (1.0 - thresh), 0.0, 1.0)
+            dot = np.exp(-r2 * 22.0) * bright * boost * star_vis
+            col += np.array([0.92, 0.88, 1.00], dtype=np.float32) * dot[..., None]
+
+        # Sweeping translucent planetary ring band arcing across the upper sky
+        ring_axis = np.array([-0.34, 0.88, 0.33], dtype=np.float32)
+        ring_axis /= np.linalg.norm(ring_axis)
+        ring_d = np.abs(dx * ring_axis[0] + dy * ring_axis[1] + dz * ring_axis[2] - 0.14)
+        ring_bands = 0.55 + 0.45 * np.sin(ring_d * 145.0) * np.cos(ring_d * 62.0)
+        ring_mask = np.exp(-np.power(ring_d / 0.052, 2.0)) * _smoothstep(0.04, 0.24, dy) * (0.28 + 0.72 * az_align)
+        col += np.array([0.42, 0.26, 0.46], dtype=np.float32) * (ring_mask * ring_bands * 0.44)[..., None]
+
+        # Black eclipsed sun disc + blazing filamentous corona!
+        moon_ang = np.arccos(np.clip(moon_dot, -1.0, 1.0))
+        up_ref = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        m_right = np.cross(up_ref, moon_v)
+        m_right /= np.linalg.norm(m_right)
+        m_up = np.cross(moon_v, m_right)
+        mu = dx * m_right[0] + dy * m_right[1] + dz * m_right[2]
+        mv = dx * m_up[0] + dy * m_up[1] + dz * m_up[2]
+        c_ang = np.arctan2(mv, mu)
+        # Equatorial corona streamers (stretched along tilted eclipse axis)
+        streamer = 0.55 + 0.45 * np.power(np.abs(np.cos(c_ang - 0.32)), 2.5)
+        rays = 0.82 + 0.18 * np.sin(c_ang * 13.0 + 1.2) * np.cos(c_ang * 7.0 - 0.8)
+        ecl_r = 0.036
+        outer_d = np.maximum(moon_ang - ecl_r, 0.0)
+        corona = (
+            np.exp(-outer_d / (0.016 * streamer)) * 1.15
+            + np.exp(-outer_d / (0.068 * streamer)) * 0.55 * rays
+            + np.exp(-outer_d / 0.24) * 0.28
+        ) * _smoothstep(-0.04, 0.06, dy)
+        col += np.array(pal["moon_halo"], dtype=np.float32) * corona[..., None]
+        # Diamond-ring blazing rim right around the lunar silhouette
+        rim_ring = np.exp(-np.power((moon_ang - ecl_r * 1.02) / 0.0055, 2.0)) * (0.75 + 0.75 * np.exp(-np.power(c_ang - 0.55, 2.0) / 0.22))
+        col += np.array(pal["moon_color"], dtype=np.float32) * (rim_ring * 1.25)[..., None]
+        # Pitch-black eclipsing moon body
+        black_disc = 1.0 - _smoothstep(ecl_r * 0.94, ecl_r * 1.02, moon_ang)
+        col = col * (1.0 - black_disc)[..., None] + np.array([0.012, 0.010, 0.024], dtype=np.float32) * black_disc[..., None]
+
+        # Subtle dark wispy twilight clouds framing the eclipse
+        cloud_plane_y = np.maximum(dy, 0.015) + 0.16
+        cu = (dx / cloud_plane_y) * 0.65
+        cv = (dz / cloud_plane_y) * 0.65
+        c_raw = fbm2(cu * 1.25 + 2.1, cv * 1.75 - 4.3, octaves=5, seed=seed + 521)
+        c_alpha = np.clip(_smoothstep(0.52, 0.80, c_raw) * _smoothstep(0.02, 0.16, dy) * 0.58 * (1.0 - black_disc), 0.0, 0.62)
+        c_col = _lerp3(pal["cloud_dark"], pal["cloud_lit"], np.power(az_align, 1.5))
+        c_col += np.array(pal["cloud_rim"], dtype=np.float32) * (np.exp(-moon_ang / 0.22) * 0.55)[..., None]
+        col = col * (1.0 - c_alpha)[..., None] + c_col * c_alpha[..., None]
     else:
         # Roerich twilight horizon glow band
         twi_band = np.exp(-np.power((el - 0.045) / 0.115, 2.0)) * (0.45 + 0.55 * az_align)
@@ -1113,6 +1429,76 @@ def render_panorama_preview(path: Path, pal: dict, width: int = 1024, height: in
     Image.fromarray(u8, mode="RGB").save(path)
 
 
+def compute_atmosphere_dict(
+    preset: str,
+    pal: dict,
+    sky_mesh: Optional[str] = None,
+) -> dict:
+    """
+    Build a unified world-atmosphere metadata dictionary for a skybox preset.
+    Compensates automatically for render3.cpp's +180 deg sky_matrix yaw offset:
+      skybox moon_to = (mx, my, mz) -> world ray travel sky_light_dir = (+mx, -my, +mz).
+    """
+    mv = np.array(pal["moon_to"], dtype=np.float64)
+    mv /= np.linalg.norm(mv)
+    sky_light_dir = [round(float(mv[0]), 4), round(float(-mv[1]), 4), round(float(mv[2]), 4)]
+
+    if "world_ambient" in pal:
+        ambient = [round(float(c), 4) for c in pal["world_ambient"]]
+    else:
+        mn = pal["mist_near"]
+        ambient = [
+            round(max(0.045, min(0.24, mn[0] * 0.55 + 0.025)), 4),
+            round(max(0.045, min(0.24, mn[1] * 0.55 + 0.025)), 4),
+            round(max(0.055, min(0.28, mn[2] * 0.55 + 0.035)), 4),
+        ]
+
+    if "world_sky_light_color" in pal:
+        sky_light_col = [round(float(c), 4) for c in pal["world_sky_light_color"]]
+    else:
+        ml = pal["mtn_snow_lit"]
+        sky_light_col = [
+            round(min(0.95, max(0.22, ml[0] * 0.85)), 4),
+            round(min(0.95, max(0.22, ml[1] * 0.85)), 4),
+            round(min(0.95, max(0.25, ml[2] * 0.85)), 4),
+        ]
+
+    mist_col = [round(float(c), 4) for c in pal["mist_near"]]
+    horiz_col = [round(float(c), 4) for c in pal["mist_far_cool"]]
+
+    data = {
+        "preset": preset,
+        "sky": preset,
+        "sky_light_dir": sky_light_dir,
+        "sky_light_color": sky_light_col,
+        "ambient": ambient,
+        "mist": 1,
+        "mist_dist": float(pal.get("world_mist_dist", 4400.0)),
+        "mist_color": mist_col,
+        "mist_height": float(pal.get("world_mist_height", 600.0)),
+        "horizon_color": horiz_col,
+        "horizon_dist": 14000.0,
+    }
+    if sky_mesh:
+        data["sky_mesh"] = sky_mesh
+    return data
+
+
+def write_atmosphere_json(
+    out_dir: Path,
+    preset: str,
+    pal: dict,
+    sky_mesh: Optional[str] = None,
+) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    meta = compute_atmosphere_dict(preset, pal, sky_mesh=sky_mesh)
+    json_path = out_dir / "atmosphere.json"
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2)
+        f.write("\n")
+    return json_path
+
+
 def generate_skybox(
     out_dir: Path,
     preset: str = "roerich_phobos",
@@ -1120,6 +1506,7 @@ def generate_skybox(
     seed: int = 1998,
     preview_path: Path | None = None,
     terrain_style: str | None = None,
+    sky_mesh_rel: str | None = None,
 ) -> None:
     if preset not in PALETTES:
         raise ValueError(f"Unknown preset '{preset}'. Available: {sorted(PALETTES)}")
@@ -1134,6 +1521,9 @@ def generate_skybox(
         write_3dyne_tga(out_dir / f"{face}.tga", rgb)
         print(f"  wrote {out_dir / f'{face}.tga'} ({size}x{size})")
 
+    atm_path = write_atmosphere_json(out_dir, preset, pal, sky_mesh=sky_mesh_rel)
+    print(f"  wrote atmosphere metadata {atm_path}")
+
     if preview_path is not None:
         render_panorama_preview(preview_path, pal, seed=seed)
         print(f"  wrote panorama preview {preview_path}")
@@ -1144,18 +1534,23 @@ def export_matching_sky_mesh_obj(
     pal: dict,
     seed: int = 1998,
     radius: float = 18000.0,
-    grid_n: int = 72,
+    grid_n: int = 84,
     hull_box: Tuple[float, float, float, float] = (-1920.0, 2944.0, -1792.0, 2688.0),
     world_scale_km: float = 1000.0,
     height_scale: float = 720.0,
-    flat_tex: str = "stone/rock6_1",
-    cliff_tex: str = "stone/rock1_1",
+    base_y: float = -180.0,
+    rise_dist: float = 2400.0,
+    bake_vcol: bool = True,
+    flat_tex: str = "sky/tempera_rock",
+    cliff_tex: str = "sky/tempera_rock",
 ) -> int:
     """
     Export a matching 3D distant `sky_mesh` Wavefront .obj directly from the
-    exact same Roerich-Bryce terrain style, keeping the playable `hull_box`
-    (+ coarse-grid clearance margin) flat at y = -180 so the player can never
-    walk beneath the horizon mesh while enjoying full 3D parallax mountains.
+    exact same Roerich-Bryce terrain style, aligned to 3dyne's +180 deg skybox
+    yaw offset so 3D foothills align azimuth-for-azimuth with the cubemap!
+    When `bake_vcol=True`, evaluates full Roerich tempera shading (planar steps,
+    3-band chromatic depth, cast shadows, snow line, rim light, and seamless
+    outer-horizon fade) per vertex and writes `v x y z r g b`.
     """
     style = pal.get("terrain_style", "roerich_massif")
     hx0, hx1, hz0, hz1 = hull_box
@@ -1168,20 +1563,22 @@ def export_matching_sky_mesh_obj(
     zs = np.linspace(cz - radius, cz + radius, grid_n + 1, dtype=np.float32)
     xx, zz = np.meshgrid(xs, zs)
 
-    # Sample terrain height in km coordinates centered on (cx, cz)
-    h_km = eval_terrain_height((xx - cx) / world_scale_km, (zz - cz) / world_scale_km, style, seed, detail=True)
+    # Negate XZ when sampling skybox km space to match render3.cpp's +180 deg sky_matrix yaw!
+    sx_km = -(xx - cx) / world_scale_km
+    sz_km = -(zz - cz) / world_scale_km
+    h_km = eval_terrain_height(sx_km, sz_km, style, seed, detail=True)
 
     ox = np.maximum(0.0, np.abs(xx - cx) - half_x)
     oz = np.maximum(0.0, np.abs(zz - cz) - half_z)
     d_out = np.hypot(ox, oz)
     r_world = np.hypot(xx - cx, zz - cz)
 
-    t_rise = _smoothstep(0.0, 2400.0, d_out)
-    outer_drop = 1.0 - 0.50 * _smoothstep(radius * 0.72, radius * 0.99, r_world)
-    yy = -180.0 + t_rise * (h_km * height_scale) * outer_drop
-    yy = np.where(d_out <= 0.0, -180.0, yy)
+    t_rise = _smoothstep(0.0, rise_dist, d_out)
+    outer_drop = 1.0 - 0.55 * _smoothstep(radius * 0.68, radius * 0.99, r_world)
+    yy = base_y + t_rise * (h_km * height_scale) * outer_drop
+    yy = np.where(d_out <= 0.0, base_y, yy)
 
-    # Vertex normals from central differences on the grid
+    # World-space vertex normals from central differences on the grid
     step = (2.0 * radius) / float(grid_n)
     dy_dx = np.gradient(yy, step, axis=1)
     dy_dz = np.gradient(yy, step, axis=0)
@@ -1192,6 +1589,41 @@ def export_matching_sky_mesh_obj(
     nx /= nlen
     ny /= nlen
     nz /= nlen
+
+    vcols = None
+    if bake_vcol:
+        # Shade in skybox space (XZ negated to align with skybox sun/moon & ridges)
+        tf_km = np.hypot(sx_km, sz_km).astype(np.float32)
+        hy_km = np.maximum(0.0, (yy - base_y) / max(height_scale, 1.0)).astype(np.float32)
+        # Convert world normal back to skybox space (-nx, +ny, -nz)
+        snx = -nx.astype(np.float32)
+        sny = ny.astype(np.float32)
+        snz = -nz.astype(np.float32)
+        # View ray from player center to vertex in skybox space
+        vlen = np.sqrt(sx_km * sx_km + hy_km * hy_km + sz_km * sz_km) + 1e-5
+        hdx = sx_km / vlen
+        hdy = (hy_km - 0.35) / vlen
+        hdz = sz_km / vlen
+
+        flat_col = shade_terrain_points(
+            sx_km.ravel(), hy_km.ravel(), sz_km.ravel(),
+            snx.ravel(), sny.ravel(), snz.ravel(),
+            tf_km.ravel(), hdx.ravel(), hdy.ravel(), hdz.ravel(),
+            pal, seed=seed, cast_shadows=True,
+        )
+        # Match evaluate_sky's 0.95 tonal lift and blend outer skirt cleanly into horizon mist
+        flat_col = np.power(np.clip(flat_col, 0.0, 1.0), 0.95)
+        vcols = flat_col.reshape(grid_n + 1, grid_n + 1, 3)
+
+        # Seamless outer skirt melt into azimuth-matched sky horizon mist
+        light_v = np.array(pal["moon_to"], dtype=np.float32)
+        light_v /= np.linalg.norm(light_v)
+        az = np.arctan2(hdx, hdz)
+        az_align = 0.5 + 0.5 * np.cos(az - math.atan2(float(light_v[0]), float(light_v[2])))
+        outer_mist = _lerp3(pal["mist_far_cool"], pal["mist_far_warm"], np.power(az_align, 1.5))
+        outer_mist = np.power(np.clip(outer_mist, 0.0, 1.0), 0.95)
+        skirt_t = _smoothstep(radius * 0.72, radius * 0.98, r_world)[..., None]
+        vcols = vcols * (1.0 - skirt_t) + outer_mist * skirt_t
 
     out_obj.parent.mkdir(parents=True, exist_ok=True)
     uv_scale = 1200.0
@@ -1208,17 +1640,26 @@ def export_matching_sky_mesh_obj(
             v10 = v00 + 1
             v01 = (iz + 1) * (grid_n + 1) + ix + 1
             v11 = v01 + 1
-            avg_ny = 0.25 * (ny[iz, ix] + ny[iz, ix + 1] + ny[iz + 1, ix] + ny[iz + 1, ix + 1])
-            target = tris_flat if avg_ny > 0.78 else tris_cliff
-            # Consistent upward-facing CCW winding
+            if flat_tex == cliff_tex:
+                target = tris_flat
+            else:
+                avg_ny = 0.25 * (ny[iz, ix] + ny[iz, ix + 1] + ny[iz + 1, ix] + ny[iz + 1, ix + 1])
+                target = tris_flat if avg_ny > 0.78 else tris_cliff
             target.append((v00, v01, v11))
             target.append((v00, v11, v10))
 
     with open(out_obj, "w", encoding="utf-8") as f:
-        f.write(f"# Roerich-Bryce 2026 matching 3D sky_mesh ({style}, seed={seed})\n")
+        f.write(f"# Roerich-Bryce 2026 matching 3D sky_mesh ({style}, seed={seed}, vcol={bake_vcol})\n")
         for iz in range(grid_n + 1):
             for ix in range(grid_n + 1):
-                f.write(f"v {xx[iz, ix]:.3f} {yy[iz, ix]:.3f} {zz[iz, ix]:.3f}\n")
+                if vcols is not None:
+                    r, g, b = vcols[iz, ix]
+                    f.write(
+                        f"v {xx[iz, ix]:.3f} {yy[iz, ix]:.3f} {zz[iz, ix]:.3f} "
+                        f"{r:.4f} {g:.4f} {b:.4f}\n"
+                    )
+                else:
+                    f.write(f"v {xx[iz, ix]:.3f} {yy[iz, ix]:.3f} {zz[iz, ix]:.3f}\n")
         for iz in range(grid_n + 1):
             for ix in range(grid_n + 1):
                 f.write(f"vt {xx[iz, ix] / uv_scale:.4f} {zz[iz, ix] / uv_scale:.4f}\n")
@@ -1246,8 +1687,15 @@ def main() -> None:
     ap.add_argument("--preview", type=Path, default=None, help="Optional equirectangular panorama PNG")
     ap.add_argument("--preview-only", action="store_true", help="Only render panorama preview (fast iteration)")
     ap.add_argument("--export-sky-mesh", type=Path, default=None, help="Optional matching 3D sky_mesh .obj output path")
+    ap.add_argument("--sky-mesh-rel", type=str, default=None, help="Relative model path stored in atmosphere.json")
+    ap.add_argument("--height-scale", type=float, default=720.0, help="Vertical scale for --export-sky-mesh")
+    ap.add_argument("--base-y", type=float, default=-180.0, help="Floor/skirt Y height inside hull box for --export-sky-mesh")
+    ap.add_argument("--rise-dist", type=float, default=2400.0, help="Horizontal ramp distance outside hull box")
+    ap.add_argument("--no-vcol", action="store_true", help="Disable baked Roerich RGB vertex colors on sky_mesh")
     ap.add_argument("--hull-box", type=float, nargs=4, default=[-1920.0, 2944.0, -1792.0, 2688.0],
                     metavar=("X0", "X1", "Z0", "Z1"), help="Playable hull clearance bounds for --export-sky-mesh")
+    ap.add_argument("--write-atmosphere-only", action="store_true",
+                    help="Only write atmosphere.json into --out-dir without re-rendering cubemap faces")
     args = ap.parse_args()
 
     pal = dict(PALETTES[args.preset])
@@ -1256,11 +1704,23 @@ def main() -> None:
 
     if args.export_sky_mesh is not None:
         ntris = export_matching_sky_mesh_obj(
-            args.export_sky_mesh, pal, seed=args.seed, hull_box=tuple(args.hull_box)
+            args.export_sky_mesh,
+            pal,
+            seed=args.seed,
+            hull_box=tuple(args.hull_box),
+            height_scale=args.height_scale,
+            base_y=args.base_y,
+            rise_dist=args.rise_dist,
+            bake_vcol=not args.no_vcol,
         )
         print(f"  wrote matching 3D sky_mesh {args.export_sky_mesh} ({ntris} tris)")
 
-    if args.preview_only:
+    if args.write_atmosphere_only:
+        if not args.out_dir:
+            raise SystemExit("--write-atmosphere-only requires --out-dir")
+        atm_path = write_atmosphere_json(args.out_dir, args.preset, pal, sky_mesh=args.sky_mesh_rel)
+        print(f"  wrote atmosphere metadata {atm_path}")
+    elif args.preview_only:
         if not args.preview:
             raise SystemExit("--preview-only requires --preview PATH")
         render_panorama_preview(args.preview, pal, seed=args.seed)
@@ -1273,9 +1733,10 @@ def main() -> None:
             seed=args.seed,
             preview_path=args.preview,
             terrain_style=args.terrain_style,
+            sky_mesh_rel=args.sky_mesh_rel,
         )
     elif args.export_sky_mesh is None:
-        raise SystemExit("Specify --out-dir, --preview-only, or --export-sky-mesh")
+        raise SystemExit("Specify --out-dir, --preview-only, --export-sky-mesh, or --write-atmosphere-only")
 
 
 if __name__ == "__main__":
