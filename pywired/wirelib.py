@@ -1044,6 +1044,7 @@ class WireProject:
         collision: str = "bbox",
         cast_shadows: bool = True,
         receive_sky_light: bool = False,
+        emissive: bool = False,
         material: Optional[str] = None,
     ) -> Archetype:
         """Place a static 3D environment model (.obj under artwork/models/static/).
@@ -1059,6 +1060,7 @@ class WireProject:
             ("STRING", "collision", collision),
             ("INT", "cast_shadows", "1" if cast_shadows else "0"),
             ("INT", "receive_sky_light", "1" if receive_sky_light else "0"),
+            ("INT", "emissive", "1" if emissive else "0"),
         ]
         if material:
             pairs.append(("STRING", "material", material))

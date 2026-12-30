@@ -1860,6 +1860,7 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 		char		mat_override[128] = "";
 		int		cast_shadows = is_sky_mesh ? 0 : 1;
 		int		receive_sky_light = is_sky_mesh ? 1 : 0;
+		int		emissive = 0;
 
 		if ( is_sky_mesh )
 			strcpy( collision, "none" );
@@ -1895,6 +1896,8 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 				HPairCastToInt_safe( &cast_shadows, pair );
 			if ( (pair = FindHPair( at, "receive_sky_light" )) )
 				HPairCastToInt_safe( &receive_sky_light, pair );
+			if ( (pair = FindHPair( at, "emissive" )) )
+				HPairCastToInt_safe( &emissive, pair );
 		}
 		if ( (pair = FindHPair( at, "material" )) )
 		{
@@ -2098,6 +2101,7 @@ static int ProcessStaticMeshes( hobj_t *at_root, const char *path_name, hobj_t *
 			InsertHPair( shape, NewHPair2( "string", "collision", collision ) );
 			EasyNewInt( shape, "cast_shadows", cast_shadows );
 			EasyNewInt( shape, "receive_sky_light", receive_sky_light );
+			EasyNewInt( shape, "emissive", emissive );
 			EasyNewVec3d( shape, "min", bmin );
 			EasyNewVec3d( shape, "max", bmax );
 

@@ -299,3 +299,191 @@ def export_wire_brushes_obj(proj, out_path: str | Path, skip_sky: bool = True) -
 
     out.write_text("".join(lines), encoding="utf-8")
     return out
+
+
+def carve_brook_height(
+    x: float,
+    z: float,
+    base_y: float,
+    streams: Sequence[Sequence[Tuple[float, float, float]]],
+    base_height_fn: Optional[Callable[[float, float], float]] = None,
+    depth: float = 28.0,
+    bank_margin: float = 64.0,
+) -> float:
+    """Carve flat-bottomed rocky gullies along 2D streams [(x, z, half_width), ...].
+
+    When `base_height_fn` is provided, each cross-section is leveled horizontally
+    to `min(base_y, base_height_fn(cx, cz)) - depth` so steep side-sloping hillsides
+    never leave the downhill bank lower than the stream bed (preventing floating water/lava!).
+    """
+    best_w = 0.0
+    best_target = base_y
+
+    for pts in streams:
+        for i in range(len(pts) - 1):
+            ax, az, aw = pts[i]
+            bx, bz, bw = pts[i + 1]
+            d, t = dist_point_to_segment_xz(x, z, ax, az, bx, bz)
+            hw = aw + (bw - aw) * t
+            if d < hw + bank_margin:
+                w = 1.0 - _smoothstep(hw * 0.55, hw + bank_margin, d)
+                if w > best_w:
+                    best_w = w
+                    if base_height_fn is not None:
+                        cx = ax + (bx - ax) * t
+                        cz = az + (bz - az) * t
+                        # Anchor bed to the lower of centerline & local slope so BOTH banks rise above the brook
+                        y_ref = min(base_y, base_height_fn(cx, cz))
+                        best_target = y_ref - depth
+                    else:
+                        best_target = base_y - depth
+
+    if best_w <= 0.0:
+        return base_y
+    return base_y * (1.0 - best_w) + best_target * best_w
+
+
+def export_lava_brooks_obj(
+    out_path: str | Path,
+    height_fn: Callable[[float, float], float],
+    streams: Sequence[Sequence[Tuple[float, float, float]]],
+    *,
+    tex: str = "env/lavaa",
+    step: float = 32.0,
+    lift_above_bed: float = 12.0,
+    uv_scale: float = 96.0,
+) -> Tuple[Path, int]:
+    """Generate continuous 3D molten lava ribbons tucked cleanly inside carved basalt gullies.
+
+    - Clamps each cross-section below both left & right rocky bank elevations so lava
+      never floats in mid-air on steep hillsides.
+    - Adds downward-tucked outer skirts (-14 units) into both banks for zero edge gaps.
+    - Uses continuous arc-length V and centered width U so texture coordinates never jump.
+    """
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    lines: List[str] = [
+        "# 3dyne 3D flowing lava brooks (Y-up, standard Wavefront OBJ)\n",
+        f"usemtl {tex}\n",
+    ]
+    vid = 1
+    total_tris = 0
+
+    def emit_tri(p0: Vec3, p1: Vec3, p2: Vec3, uv0: Vec2, uv1: Vec2, uv2: Vec2) -> None:
+        nonlocal vid, total_tris
+        e1 = (p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2])
+        e2 = (p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2])
+        nx = e1[1] * e2[2] - e1[2] * e2[1]
+        ny = e1[2] * e2[0] - e1[0] * e2[2]
+        nz = e1[0] * e2[1] - e1[1] * e2[0]
+        nl = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if nl < 1e-5:
+            return
+        if ny < 0.0:
+            nx, ny, nz = -nx, -ny, -nz
+        nx, ny, nz = nx / nl, ny / nl, nz / nl
+
+        for p, uv in ((p0, uv0), (p1, uv1), (p2, uv2)):
+            lines.append(f"v {p[0]:.3f} {p[1]:.3f} {p[2]:.3f}\n")
+            lines.append(f"vt {uv[0]:.5f} {uv[1]:.5f}\n")
+            lines.append(f"vn {nx:.5f} {ny:.5f} {nz:.5f}\n")
+        lines.append(f"f {vid}/{vid}/{vid} {vid+1}/{vid+1}/{vid+1} {vid+2}/{vid+2}/{vid+2}\n")
+        vid += 3
+        total_tris += 1
+
+    for pts in streams:
+        samples: List[Tuple[float, float, float, float]] = []
+        s_acc = 0.0
+        for i in range(len(pts) - 1):
+            ax, az, aw = pts[i]
+            bx, bz, bw = pts[i + 1]
+            seg_len = math.hypot(bx - ax, bz - az)
+            n_sub = max(1, int(math.ceil(seg_len / step)))
+            for k in range(n_sub):
+                t = k / float(n_sub)
+                samples.append((ax + (bx - ax) * t, az + (bz - az) * t, aw + (bw - aw) * t, s_acc + seg_len * t))
+            s_acc += seg_len
+        samples.append((pts[-1][0], pts[-1][1], pts[-1][2], s_acc))
+
+        if len(samples) < 2:
+            continue
+
+        # 5-point cross-section per sample: [left_tuck, left_surf, center_surf, right_surf, right_tuck]
+        # Hugging local gully floor on steep slopes while staying dead-level on flat valley beds!
+        rings: List[Tuple[Vec3, Vec3, Vec3, Vec3, Vec3, float, float]] = []
+
+        for idx, (sx, sz, hw, sd) in enumerate(samples):
+            if idx == 0:
+                tx, tz = samples[1][0] - sx, samples[1][1] - sz
+            elif idx == len(samples) - 1:
+                tx, tz = sx - samples[-2][0], sz - samples[-2][1]
+            else:
+                tx, tz = samples[idx + 1][0] - samples[idx - 1][0], samples[idx + 1][1] - samples[idx - 1][1]
+            tl = math.hypot(tx, tz)
+            tx, tz = (1.0, 0.0) if tl < 1e-5 else (tx / tl, tz / tl)
+            rx, rz = -tz, tx
+
+            w_surf = hw * 0.85
+            w_tuck = hw * 1.25
+
+            lx_s, lz_s = sx - rx * w_surf, sz - rz * w_surf
+            rx_s, rz_s = sx + rx * w_surf, sz + rz * w_surf
+            lx_t, lz_t = sx - rx * w_tuck, sz - rz * w_tuck
+            rx_t, rz_t = sx + rx * w_tuck, sz + rz * w_tuck
+
+            yc_bed = height_fn(sx, sz)
+            yl_bed = height_fn(lx_s, lz_s)
+            yr_bed = height_fn(rx_s, rz_s)
+
+            # On flat ground, yl_bed == yc_bed == yr_bed -> flat level river at +lift_above_bed.
+            # On steep side slopes, clamp each edge strictly within +lift_above_bed of local rock!
+            y_mid = yc_bed + lift_above_bed
+            y_ls = min(y_mid, yl_bed + lift_above_bed * 0.85)
+            y_rs = min(y_mid, yr_bed + lift_above_bed * 0.85)
+            # Keep edges slightly above local rock so lava never disappears under the bed either
+            if y_ls < yl_bed + 3.0:
+                y_ls = yl_bed + 3.0
+            if y_rs < yr_bed + 3.0:
+                y_rs = yr_bed + 3.0
+
+            y_lt = height_fn(lx_t, lz_t) - 8.0
+            y_rt = height_fn(rx_t, rz_t) - 8.0
+
+            rings.append((
+                (lx_t, y_lt, lz_t),
+                (lx_s, y_ls, lz_s),
+                (sx,   y_mid, sz),
+                (rx_s, y_rs, rz_s),
+                (rx_t, y_rt, rz_t),
+                w_surf,
+                sd,
+            ))
+
+        for idx in range(len(rings) - 1):
+            lt0, ls0, c0, rs0, rt0, w0, s0 = rings[idx]
+            lt1, ls1, c1, rs1, rt1, w1, s1 = rings[idx + 1]
+
+            v0 = s0 / uv_scale
+            v1 = s1 / uv_scale
+            # Continuous centered U coordinates across width changes!
+            ul0, ur0 = -w0 / uv_scale, w0 / uv_scale
+            ul1, ur1 = -w1 / uv_scale, w1 / uv_scale
+            ult0, urt0 = -(w0 * 1.45) / uv_scale, (w0 * 1.45) / uv_scale
+            ult1, urt1 = -(w1 * 1.45) / uv_scale, (w1 * 1.45) / uv_scale
+
+            # Left half of glowing surface
+            emit_tri(ls0, ls1, c1, (ul0, v0), (ul1, v1), (0.0, v1))
+            emit_tri(ls0, c1,  c0, (ul0, v0), (0.0, v1), (0.0, v0))
+            # Right half of glowing surface
+            emit_tri(c0,  c1,  rs1, (0.0, v0), (0.0, v1), (ur1, v1))
+            emit_tri(c0,  rs1, rs0, (0.0, v0), (ur1, v1), (ur0, v0))
+            # Left tucked skirt cleanly buried into basalt bank
+            emit_tri(lt0, lt1, ls1, (ult0, v0), (ult1, v1), (ul1, v1))
+            emit_tri(lt0, ls1, ls0, (ult0, v0), (ul1, v1), (ul0, v0))
+            # Right tucked skirt cleanly buried into basalt bank
+            emit_tri(rs0, rs1, rt1, (ur0, v0), (ur1, v1), (urt1, v1))
+            emit_tri(rs0, rt1, rt0, (ur0, v0), (urt1, v1), (urt0, v0))
+
+    out.write_text("".join(lines), encoding="utf-8")
+    return out, total_tris

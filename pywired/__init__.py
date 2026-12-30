@@ -11,8 +11,10 @@ from .sectors import (
     triangulate_polygon_xz,
 )
 from .terrain import (
+    carve_brook_height,
     carve_trail_height,
     export_heightfield_obj,
+    export_lava_brooks_obj,
     export_wire_brushes_obj,
     fbm2,
     ridged_fbm2,
@@ -80,8 +82,10 @@ __all__ = [
     "add_polygon_slab",
     "offset_polygon_outward_xz",
     "triangulate_polygon_xz",
+    "carve_brook_height",
     "carve_trail_height",
     "export_heightfield_obj",
+    "export_lava_brooks_obj",
     "export_wire_brushes_obj",
     "fbm2",
     "ridged_fbm2",

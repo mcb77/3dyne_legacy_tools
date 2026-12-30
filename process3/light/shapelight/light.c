@@ -940,6 +940,7 @@ static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned ch
 		vec3d_t		bmin, bmax;
 		bool_t		is_sky_mesh = false;
 		int		receive_sky_light = 0;
+		int		emissive = 0;
 
 		pair = FindHPair( shape, "tess_name" );
 		if ( !pair )
@@ -953,6 +954,8 @@ static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned ch
 		{
 			if ( (pair = FindHPair( shape, "receive_sky_light" )) )
 				HPairCastToInt_safe( &receive_sky_light, pair );
+			if ( (pair = FindHPair( shape, "emissive" )) )
+				HPairCastToInt_safe( &emissive, pair );
 		}
 		else
 		{
@@ -980,6 +983,19 @@ static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned ch
 		verts = (vec3d_t *)(glmesh_buf + ofs_v);
 		norms = (vec3d_t *)(glmesh_buf + ofs_n);
 		cols  = (vec3d_t *)(glmesh_buf + ofs_c);
+
+		if ( emissive )
+		{
+			for ( i = 0; i < num_v; i++ )
+			{
+				cols[i][0] = 1.0f;
+				cols[i][1] = 0.96f;
+				cols[i][2] = 0.90f;
+			}
+			mesh_count++;
+			vert_count += num_v;
+			continue;
+		}
 
 		Vec3dInitBB( bmin, bmax, 999999.9 );
 		for ( i = 0; i < num_v; i++ )
