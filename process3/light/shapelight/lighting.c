@@ -40,7 +40,8 @@ typedef enum
 	LightingState_none,
 	LightingState_pointlight,
 	LightingState_spotlight,
-	LightingState_facelight
+	LightingState_facelight,
+	LightingState_skylight
 } lightingState;
 
 #define LIGHTING_CONVERGENCE	( 0.05 )
@@ -64,6 +65,7 @@ static bool_t		lighting_usenormal;
 static vec3d_t		lighting_spotdirection;
 static fp_t		lighting_spotangle;
 static fp_t		lighting_spotfalloff;
+static vec3d_t		lighting_skydir_to;
 
 static fp_t		current_spec_pow = 0.0;
 static fp_t		spec_tab[100];
@@ -249,6 +251,17 @@ void Lighting_SetupFaceLight( face_t *f )
 	lighting_usenormal = true;
 }
 
+void Lighting_SetupSkyLight( hobj_t *sector, vec3d_t sky_to, vec3d_t sky_col )
+{
+	lighting_any_light = StringToUnique( sector->name );
+	Vec3dCopy( lighting_skydir_to, sky_to );
+	Vec3dCopy( lighting_color_diffuse, sky_col );
+	Vec3dCopy( lighting_color_specular, sky_col );
+	lighting_nospec = true;
+	lighting_usenormal = true;
+	lighting_state = LightingState_skylight;
+}
+
 /*
   ==============================
   Lighting_CreateLightSource
@@ -297,7 +310,12 @@ bool_t Lighting_CullTest( vec3d_t min, vec3d_t max, vec3d_t norm, fp_t dist )
 
 	if ( norm )
 	{
-		if ( lighting_state == LightingState_pointlight || lighting_state == LightingState_spotlight )
+		if ( lighting_state == LightingState_skylight )
+		{
+			if ( Vec3dDotProduct( norm, lighting_skydir_to ) <= 0.0f )
+				return false;
+		}
+		else if ( lighting_state == LightingState_pointlight || lighting_state == LightingState_spotlight )
 		{
 			d = Vec3dDotProduct( norm, lighting_origin ) - dist;
 			if ( d < 0.0 )
@@ -521,6 +539,27 @@ void Lighting_Patch_spotlight( patch_t *p )
 	p->intens_diffuse += b;
 }
 
+void Lighting_Patch_skylight( patch_t *p )
+{
+	fp_t		a;
+	vec3d_t		from;
+
+	a = Vec3dDotProduct( lighting_skydir_to, p->norm );
+	if ( a <= 0.0f )
+		return;
+
+	from[0] = p->trace_origin[0] + p->norm[0] * 2.0f + lighting_skydir_to[0] * 1.5f;
+	from[1] = p->trace_origin[1] + p->norm[1] * 2.0f + lighting_skydir_to[1] * 1.5f;
+	from[2] = p->trace_origin[2] + p->norm[2] * 2.0f + lighting_skydir_to[2] * 1.5f;
+
+	if ( TraceSkyRay( from, lighting_skydir_to ) )
+		return;
+
+	if ( a > 1.0f )
+		a = 1.0f;
+	p->intens_diffuse += a;
+}
+
 
 void Lighting_IgnoreLeaf( vec3d_t pos, bool_t ignore )
 {
@@ -551,6 +590,14 @@ void Lighting_FacePatches( face_t *f )
 			Lighting_Patch_spotlight( p );
 		
 		return;		
+	}
+
+	else if ( lighting_state == LightingState_skylight )
+	{
+		for ( p = f->patches; p ; p=p->next )
+			Lighting_Patch_skylight( p );
+
+		return;
 	}
 
 	else if ( lighting_state == LightingState_facelight )
@@ -601,6 +648,17 @@ void Lighting_CurvedSurfacePatches( bsurface_t *cs )
 			leaf->ignore = false;
 		}
 		
+		return;
+	}
+	else if ( lighting_state == LightingState_skylight )
+	{
+		for ( p = cs->patches; p ; p=p->next )
+		{
+			node_t *leaf = FindLeafForPoint( p->trace_origin );
+			if ( leaf ) leaf->ignore = true;
+			Lighting_Patch_skylight( p );
+			if ( leaf ) leaf->ignore = false;
+		}
 		return;
 	}
 	else if ( lighting_state == LightingState_facelight )

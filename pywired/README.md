@@ -52,3 +52,25 @@ proj.snapshot("/tmp/my_arena_preview.png")
 ## Co-Editing with `wired2`
 
 Keep your `.wire` open in `wired2` and press **`Ctrl+R`** (or *File → Reload*) after regenerating or modifying the level from Python.
+
+## Roerich-Bryce 2026 Skybox & Distant Terrain Generator (`roerich_sky.py`)
+
+Generates seamless 512×512 6-face cubemaps (`lt, ft, rt, bk, up, dn`) and matching 3D `sky_mesh` `.obj` mountain bowls:
+
+```bash
+# Fast panorama preview
+python3 3dyne_legacy_tools/pywired/roerich_sky.py \
+  --preset bryce4_dark --preview-only --preview /tmp/preview.png
+
+# Full 512x512 cubemap + matching 3D sky_mesh .obj
+python3 3dyne_legacy_tools/pywired/roerich_sky.py \
+  --preset roerich_monolith \
+  --out-dir 3dyne_legacy_artwork/sky/roerich_monolith \
+  --export-sky-mesh 3dyne_legacy_artwork/models/static/roerich_monolith_horizon.obj
+
+# Available presets:
+#   bryce4_dark, bryce4_bright, roerich_monolith,
+#   roerich_phobos, roerich_dawn, roerich_tibet, roerich_end
+# Terrain style overrides (--terrain-style):
+#   monolith | roerich_massif | himalaya | obelisk_plain
+```

@@ -743,7 +743,7 @@ def build_crater_outpost() -> WireProject:
         "models/static/crater_playable.obj",
         origin=(0, 0, 0),
         collision="tri_prism",
-        cast_shadows=False,
+        cast_shadows=True,
         receive_sky_light=True,
     )
     proj.add_static_mesh(
@@ -873,7 +873,10 @@ def build_crater_outpost() -> WireProject:
         mist_dist=4400.0,
         mist_color=(0.042, 0.060, 0.145),
         mist_height=720.0,
-        sky_light_dir=(-0.46, -0.34, -0.82),
+        # Note: r_sky.cpp rotates sky_matrix by (longitude + 180 deg), so roerich_phobos's
+        # skybox moon at (+0.46, +0.34, +0.82) appears in world direction (-0.46, +0.34, -0.82).
+        # sky_light_dir is ray travel direction (-world_moon_to) = (+0.46, -0.34, +0.82).
+        sky_light_dir=(0.46, -0.34, 0.82),
         sky_light_color=(0.24, 0.29, 0.44),
         horizon_color=(0.042, 0.060, 0.145),
         horizon_dist=16800.0,

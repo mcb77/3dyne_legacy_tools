@@ -238,6 +238,7 @@ void	Lighting_SetConvergence( fp_t conv );
 void	Lighting_SetupPointLight( hobj_t *light );
 void	Lighting_SetupFaceLight( face_t * );
 void	Lighting_SetupSpotLight( hobj_t *light );
+void	Lighting_SetupSkyLight( hobj_t *sector, vec3d_t sky_to, vec3d_t sky_col );
 bool_t	Lighting_CullTest( vec3d_t min, vec3d_t max, vec3d_t norm, fp_t dist );
 void	Lighing_FacePatches( face_t *f );
 void Lighting_Volume( map3_t *map );

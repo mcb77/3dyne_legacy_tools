@@ -468,6 +468,74 @@ void Light( hmanager_t *athm, face_t *list, bsurface_t *cslist, hobj_t *light_so
 		}
 	}	       
 #endif
+
+	//
+	// optional directional sky light from sector (sky_light_dir / sky_light_color)
+	//
+	{
+		hobj_t	*sector;
+		InitClassSearchIterator( &iter, HManagerGetRootClass( athm ), "sector" );
+		if ( ( sector = SearchGetNextClass( &iter ) ) )
+		{
+			hpair_t	*p_dir = FindHPair( sector, "sky_light_dir" );
+			hpair_t	*p_col = FindHPair( sector, "sky_light_color" );
+			if ( p_dir && p_col )
+			{
+				vec3d_t	dir, sky_to, sky_col;
+				fp_t	len;
+				HPairCastToVec3d_safe( dir, p_dir );
+				HPairCastToVec3d_safe( sky_col, p_col );
+				len = Vec3dLen( dir );
+				if ( len > 1e-5f && ( sky_col[0] > 0.001f || sky_col[1] > 0.001f || sky_col[2] > 0.001f ) )
+				{
+					Vec3dScale( sky_to, -1.0f / len, dir );
+					printf( "directional skylight %s: ", sector->name );
+
+					Lighting_SetupSkyLight( sector, sky_to, sky_col );
+					num = 0;
+
+					source = Lighting_CreateLightSource();
+					InsertClass( light_source_root, source );
+
+					// light outdoor BSP faces
+					U_InitList( &hit_list );
+					for ( f = list; f; f = f->next )
+					{
+						if ( f->mat.no_light || f->mat.self_light )
+							continue;
+						if ( Lighting_CullTest( f->min3d, f->max3d, f->pl->norm, f->pl->dist ) )
+						{
+							Lighting_FacePatches( f );
+							U_ListInsertAtHead( &hit_list, f );
+							num++;
+						}
+					}
+					FaceListSetupWorldPatches( &hit_list );
+					Balance_AllScraps();
+					FaceListBuildLightmaps( &hit_list, source );
+					Balance_CleanUpNodes();
+					FaceListInitAllPatches( &hit_list );
+					U_CleanUpList( &hit_list, NULL );
+
+					// light outdoor curved surfaces
+					U_InitList( &hit_list );
+					for ( cs = cslist; cs; cs = cs->next )
+					{
+						if ( cs->mat.no_light || cs->mat.self_light )
+							continue;
+						Lighting_CurvedSurfacePatches( cs );
+						U_ListInsertAtHead( &hit_list, cs );
+						num++;
+					}
+					CSurfListBuildLightmaps( &hit_list, source );
+					CSurfListInitAllPatches( &hit_list );
+					U_CleanUpList( &hit_list, NULL );
+
+					printf( "%d objects lighted\n", num );
+				}
+			}
+		}
+	}
 }
 
 
@@ -1025,7 +1093,7 @@ static int LightStaticMeshes( hmanager_t *athm, hmanager_t *shapehm, unsigned ch
 				Vec3dCrossProduct( tang, up_ref, norms[i] );
 				Vec3dUnify( tang );
 				Vec3dCrossProduct( bitang, norms[i], tang );
-				Vec3dMA( base_from, 3.0f, norms[i], verts[i] );
+				Vec3dMA( base_from, 4.0f, norms[i], verts[i] );
 
 				for ( r = 0; r < 10; r++ )
 				{
