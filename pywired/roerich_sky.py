@@ -1676,6 +1676,257 @@ def export_matching_sky_mesh_obj(
     return len(tris_flat) + len(tris_cliff)
 
 
+def export_midground_crags_obj(
+    out_obj: Path,
+    pal: dict,
+    seed: int = 1998,
+    inner_radius: float = 1320.0,
+    outer_radius: float = 13800.0,
+    n_theta: int = 200,
+    n_r: int = 56,
+    hull_box: Tuple[float, float, float, float] = (-1408.0, 1408.0, -1408.0, 1408.0),
+    base_y: float = -184.0,
+    valley_y: float = -340.0,
+    peak_scale: float = 1850.0,
+    pass_azimuths_deg: Tuple[Tuple[float, float], ...] = (
+        (-147.0, 30.0),  # Grand SW Moon & Sunset Gorge (frames the glowing twilight orb!)
+        ( 176.0, 24.0),  # South Watch-Crypt Panoramic Valley Pass
+        (  34.0, 24.0),  # NE Arrival Overlook High Saddle
+        ( -62.0, 22.0),  # WNW Citadel Window Alpine Pass
+    ),
+    flanking_horns: Tuple[Tuple[float, float, float, float, float], ...] = (
+        # (az_deg, radius_u, az_width_deg, r_width_u, peak_height_u)
+        (-102.0, 5200.0, 22.0, 2600.0, 1520.0),  # West Flanking Horn (right frame of Moon Pass!)
+        ( 130.0, 5600.0, 25.0, 2900.0, 1680.0),  # SE Sentinel Massif (left frame of Crypt & Shrine!)
+        ( -18.0, 6200.0, 26.0, 3100.0, 1780.0),  # NW Glacier Citadel Peak (North window vista!)
+        (  78.0, 5000.0, 21.0, 2500.0, 1380.0),  # East Abyssal Spire (beyond Sky-Bridge!)
+        (-172.0, 9600.0, 18.0, 2600.0,  760.0),  # Distant low foothill shoulder inside far S pass
+        (  -9.0, 9800.0, 22.0, 2800.0, 1420.0),  # Secondary far North twin horn
+        ( 104.0, 9200.0, 22.0, 2700.0, 1340.0),  # Secondary far ESE massif wing
+    ),
+    tex_name: str = "sky/tempera_rock",
+) -> int:
+    """
+    Export a high-resolution smooth polar log-radial 3D mid-ground `sky_mesh`
+    featuring sculptural Nicholas Roerich flanking mountain horns separated by
+    deep carved glacial V-passes (so the distant skybox Himalayas and moon/sun
+    soar dramatically through the gaps while near/mid-ground crags shift with
+    strong 3D parallax!).
+
+    Uses shared smooth vertices (22k+ tris), fine-step analytical heightfield
+    normals for razor-sharp ridge shading without low-poly triangle faceting,
+    and baked Roerich tempera vertex colors (`v x y z r g b`) aligned to
+    3dyne's +180 deg sky_matrix yaw offset.
+    """
+    hx0, hx1, hz0, hz1 = hull_box
+    cx = 0.5 * (hx0 + hx1)
+    cz = 0.5 * (hz0 + hz1)
+    half_x = 0.5 * (hx1 - hx0) + 220.0
+    half_z = 0.5 * (hz1 - hz0) + 220.0
+
+    def _ang_diff(a: np.ndarray, b_rad: float) -> np.ndarray:
+        return np.abs(np.arctan2(np.sin(a - b_rad), np.cos(a - b_rad)))
+
+    def _eval_mg_height(x_arr: np.ndarray, z_arr: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        dx_c = x_arr - cx
+        dz_c = z_arr - cz
+        r_loc = np.hypot(dx_c, dz_c)
+        ox = np.maximum(0.0, np.abs(dx_c) - half_x)
+        oz = np.maximum(0.0, np.abs(dz_c) - half_z)
+        d_out_loc = np.hypot(ox, oz)
+        az_loc = np.arctan2(dx_c, dz_c)
+
+        # 1. Carve deep V-shaped glacial passes along key scenic sightlines
+        pass_keep = np.ones_like(r_loc, dtype=np.float32)
+        for p_deg, p_w_deg in pass_azimuths_deg:
+            da = _ang_diff(az_loc, math.radians(p_deg))
+            pw = math.radians(p_w_deg)
+            keep = _smoothstep(pw * 0.22, pw * 1.15, da)
+            pass_keep = np.minimum(pass_keep, keep)
+
+        # 2. Sculpt monumental pyramidal flanking horns between the passes
+        horn_env = np.zeros_like(r_loc, dtype=np.float32)
+        for h_az_deg, h_r, h_aw_deg, h_rw, h_pk in flanking_horns:
+            da = _ang_diff(az_loc, math.radians(h_az_deg)) / math.radians(h_aw_deg)
+            dr = (r_loc - h_r) / h_rw
+            d_pyr = np.sqrt(da * da * 1.05 + dr * dr * 0.95) + 0.22 * np.abs(da)
+            cone = np.power(np.maximum(0.0, 1.0 - d_pyr), 1.35) * h_pk
+            horn_env = _smax(horn_env, cone, 180.0)
+
+        # 3. Sharp angular crystalline alpine ridge multifractal (skybox-aligned km coords)
+        sx = -dx_c / 1150.0
+        sz = -dz_c / 1150.0
+        wx = (value_noise2(sx * 0.35 + 2.1, sz * 0.35 - 3.7, seed + 41) - 0.5) * 1.35
+        wz = (value_noise2(sx * 0.35 - 4.3, sz * 0.35 + 1.9, seed + 67) - 0.5) * 1.35
+        px = (sx + wx) * 0.42
+        pz = (sz + wz) * 0.42
+
+        crag = np.zeros_like(r_loc, dtype=np.float32)
+        amp = 1.0
+        norm = 0.0
+        c_rot, s_rot = 0.80, 0.60
+        for o in range(4):
+            n = value_noise2(px + 9.7 * o, pz - 6.3 * o, seed + 211 + o * 149)
+            r_tent = 1.0 - np.abs(n * 2.0 - 1.0)
+            crag += amp * np.power(np.clip(r_tent, 0.0, 1.0), 1.25 if o == 0 else 1.45)
+            norm += amp
+            nx_p = (c_rot * px - s_rot * pz) * 2.05
+            nz_p = (s_rot * px + c_rot * pz) * 2.05
+            px, pz = nx_p, nz_p
+            amp *= 0.46
+        crag = crag / norm
+
+        t_clear = _smoothstep(0.0, 1350.0, d_out_loc)
+        t_gorge = _smoothstep(0.0, 1100.0, d_out_loc)
+        t_outer = 1.0 - _smoothstep(outer_radius * 0.68, outer_radius * 0.99, r_loc)
+
+        pass_floor = base_y * (1.0 - t_gorge) + valley_y * t_gorge
+        ridge_body = horn_env * (0.58 + 0.72 * crag) + (crag * crag) * peak_scale * 0.36 * pass_keep
+        ridge_body *= (0.12 + 0.88 * pass_keep)
+        gorge_spur = crag * 165.0 * (1.0 - pass_keep) * _smoothstep(900.0, 3200.0, d_out_loc)
+
+        h_out = pass_floor + t_clear * t_outer * (ridge_body + gorge_spur)
+        h_out = np.where(d_out_loc <= 0.0, base_y, h_out).astype(np.float32)
+        return h_out, d_out_loc.astype(np.float32)
+
+    # Polar log-radial grid: dense near playable ridge (high parallax!), smooth taper outward
+    thetas = np.linspace(0.0, 2.0 * math.pi, n_theta, endpoint=False, dtype=np.float32)
+    radii = np.geomspace(inner_radius, outer_radius, n_r, dtype=np.float32)
+    rr, tt = np.meshgrid(radii, thetas)  # shape (n_theta, n_r)
+
+    xx = cx + rr * np.sin(tt)
+    zz = cz + rr * np.cos(tt)
+    yy, d_out = _eval_mg_height(xx, zz)
+
+    # Analytical fine-step surface normals (sharp ridge shading without low-poly triangle edges!)
+    eps = np.float32(28.0)
+    h_px, _ = _eval_mg_height(xx + eps, zz)
+    h_mx, _ = _eval_mg_height(xx - eps, zz)
+    h_pz, _ = _eval_mg_height(xx, zz + eps)
+    h_mz, _ = _eval_mg_height(xx, zz - eps)
+    nx_w = -(h_px - h_mx) / (2.0 * eps)
+    nz_w = -(h_pz - h_mz) / (2.0 * eps)
+    ny_w = np.ones_like(nx_w, dtype=np.float32)
+    nlen = np.sqrt(nx_w * nx_w + ny_w * ny_w + nz_w * nz_w) + 1e-8
+    nx_w /= nlen
+    ny_w /= nlen
+    nz_w /= nlen
+
+    # Evaluate smooth Roerich tempera vertex colors across the shared polar vertices
+    # Map mid-ground world radii (1.3k..13.8k) into the heart of the skybox's mid-to-far
+    # Roerich chromatic bands (tf ~ 6..21 km) so the 3D flanking horns carry the exact
+    # amethyst-violet / lapis-ultramarine mountain pigments & lavender haze of the skybox!
+    km_scale = 850.0
+    sx_v = -(xx - cx) / km_scale
+    sz_v = -(zz - cz) / km_scale
+    hy_v = np.maximum(0.0, (yy - valley_y) / 460.0).astype(np.float32)
+    tf_v = (4.2 + np.hypot(sx_v, sz_v) * 1.05).astype(np.float32)
+
+    snx_v = -nx_w
+    sny_v =  ny_w
+    snz_v = -nz_w
+
+    vlen = np.sqrt(sx_v * sx_v + hy_v * hy_v + sz_v * sz_v) + 1e-5
+    hdx_v = sx_v / vlen
+    hdy_v = (hy_v - 0.55) / vlen
+    hdz_v = sz_v / vlen
+
+    mg_pal = dict(pal)
+    mg_pal["mist_start"] = 5.0
+    mg_pal["mist_end"] = 22.0
+    mg_pal["dist_mist_strength"] = 0.60
+    mg_pal["valley_mist_strength"] = 0.56
+    mg_pal["valley_decay"] = 0.95
+    mg_pal["peak_clarity"] = 0.52
+    mg_pal["snow_line"] = 2.25
+    mg_pal["snow_slope"] = 0.30
+    mg_pal["tempera"] = True
+    mg_pal["tempera_bands"] = 4.5
+    mg_pal["tempera_sharpness"] = 0.44
+
+    vcols = shade_terrain_points(
+        sx_v.ravel(), hy_v.ravel(), sz_v.ravel(),
+        snx_v.ravel(), sny_v.ravel(), snz_v.ravel(),
+        tf_v.ravel(), hdx_v.ravel(), hdy_v.ravel(), hdz_v.ravel(),
+        mg_pal, seed=seed, cast_shadows=False,
+    )
+    vcols = np.power(np.clip(vcols, 0.0, 1.0), 0.95).reshape(n_theta, n_r, 3)
+
+    # Extra abyssal valley mist pooling deep below y = -120 so the gorge looks deep & cohesive
+    abyss_t = _smoothstep(-90.0, -340.0, yy)[..., None]
+    abyss_col = np.power(np.array(pal["mist_near"], dtype=np.float32), 0.95) * np.float32(0.85)
+    vcols = vcols * (1.0 - 0.58 * abyss_t) + abyss_col * (0.58 * abyss_t)
+
+    # Seamless near-hull floor color transition so the playable basalt floor (-180) blends
+    # organically into the surrounding 3D valley without a sharp rectangular border!
+    near_floor_t = (1.0 - _smoothstep(0.0, 950.0, d_out))[..., None]
+    basalt_match = np.array([0.088, 0.082, 0.112], dtype=np.float32)
+    vcols = vcols * (1.0 - near_floor_t) + basalt_match * near_floor_t
+
+    # Seamless outer skirt melt into azimuth-matched sky horizon mist at outer_radius
+    light_v = np.array(pal["moon_to"], dtype=np.float32)
+    light_v /= np.linalg.norm(light_v)
+    az_v = np.arctan2(hdx_v, hdz_v)
+    az_align = 0.5 + 0.5 * np.cos(az_v - math.atan2(float(light_v[0]), float(light_v[2])))
+    outer_mist = _lerp3(pal["mist_far_cool"], pal["mist_far_warm"], np.power(az_align, 1.5))
+    outer_mist = np.power(np.clip(outer_mist, 0.0, 1.0), 0.95)
+    skirt_t = _smoothstep(outer_radius * 0.72, outer_radius * 0.98, rr)[..., None]
+    vcols = vcols * (1.0 - skirt_t) + outer_mist * skirt_t
+
+    # Build shared-vertex OBJ (vertex 1 = center cap point, vertices 2..1+n_theta*n_r = polar grid)
+    out_obj.parent.mkdir(parents=True, exist_ok=True)
+    uv_scale = 480.0
+    tris = []
+
+    def _vid(it: int, ir: int) -> int:
+        return 2 + (it % n_theta) * n_r + ir
+
+    # Center cap fan (upward CCW winding)
+    for it in range(n_theta):
+        tris.append((1, _vid(it, 0), _vid(it + 1, 0)))
+
+    # Polar quad rings (verified upward CCW winding for (sin(t), cos(t)))
+    for ir in range(n_r - 1):
+        for it in range(n_theta):
+            v00 = _vid(it, ir)
+            v10 = _vid(it, ir + 1)
+            v01 = _vid(it + 1, ir)
+            v11 = _vid(it + 1, ir + 1)
+            tris.append((v00, v11, v10))
+            tris.append((v00, v01, v11))
+
+    with open(out_obj, "w", encoding="utf-8") as f:
+        f.write(
+            f"# Roerich-Bryce 2026 High-Res Smooth Mid-Ground Flanking Crags & Carved Passes "
+            f"(seed={seed}, tris={len(tris)})\n"
+        )
+        # Vertex 1: hull-floor center
+        f.write(
+            f"v {cx:.2f} {base_y:.2f} {cz:.2f} "
+            f"{basalt_match[0]:.4f} {basalt_match[1]:.4f} {basalt_match[2]:.4f}\n"
+        )
+        for it in range(n_theta):
+            for ir in range(n_r):
+                r_c, g_c, b_c = vcols[it, ir]
+                f.write(
+                    f"v {xx[it, ir]:.2f} {yy[it, ir]:.2f} {zz[it, ir]:.2f} "
+                    f"{r_c:.4f} {g_c:.4f} {b_c:.4f}\n"
+                )
+        f.write(f"vt {cx / uv_scale:.4f} {cz / uv_scale:.4f}\n")
+        for it in range(n_theta):
+            for ir in range(n_r):
+                f.write(f"vt {xx[it, ir] / uv_scale:.4f} {zz[it, ir] / uv_scale:.4f}\n")
+        f.write("vn 0.00000 1.00000 0.00000\n")
+        for it in range(n_theta):
+            for ir in range(n_r):
+                f.write(f"vn {nx_w[it, ir]:.5f} {ny_w[it, ir]:.5f} {nz_w[it, ir]:.5f}\n")
+        f.write(f"usemtl {tex_name}\n")
+        for a, b, c in tris:
+            f.write(f"f {a}/{a}/{a} {b}/{b}/{b} {c}/{c}/{c}\n")
+
+    return len(tris)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Roerich-inspired Bryce 2026 3D-raymarched cubemap generator")
     ap.add_argument("--preset", default="roerich_phobos", choices=sorted(PALETTES))

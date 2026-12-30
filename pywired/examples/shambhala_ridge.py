@@ -47,7 +47,7 @@ from pywired import (
     fbm2,
     ridged_fbm2,
 )
-from pywired.roerich_sky import PALETTES, export_matching_sky_mesh_obj
+from pywired.roerich_sky import PALETTES, export_midground_crags_obj
 from pywired.terrain import dist_point_to_segment_xz
 
 
@@ -151,26 +151,18 @@ def generate_ridge_objs(artwork_dir: Path, preset: str) -> Tuple[int, int, str]:
         cutout_fn=cutout_fn,
     )
 
-    # Generate matching Roerich-painted 3D parallax foothills (`v x y z r g b`):
-    # Kept gracefully BELOW the high ridge (base_y=-660, height_scale=215) so the 3D
-    # foothills cascade beneath and frame the lower horizon in vivid tempera color
-    # while leaving the towering Himalayan spires in the skybox 100% unobstructed!
+    # Generate sculptural polar log-radial Roerich mid-ground flanking crags & carved passes!
+    # Tall angular Roerich mountain horns frame the vistas with strong 3D parallax & crisp
+    # planar tempera facets, while deep carved V-passes keep the glowing moon, sunset horizon,
+    # and towering distant Himalayan spires in the skybox framed and unobstructed!
     pal = PALETTES.get(preset, PALETTES["roerich_shambhala"])
     horiz_rel = f"models/static/horizon_{preset}.obj"
-    n_horiz = export_matching_sky_mesh_obj(
+    n_horiz = export_midground_crags_obj(
         artwork_dir / horiz_rel,
         pal,
         seed=1998,
-        radius=18500.0,
-        grid_n=86,
         hull_box=(HULL_X0, HULL_X1, HULL_Z0, HULL_Z1),
-        world_scale_km=1050.0,
-        height_scale=340.0,
-        base_y=-620.0,
-        rise_dist=3600.0,
-        bake_vcol=True,
-        flat_tex="sky/tempera_rock",
-        cliff_tex="sky/tempera_rock",
+        tex_name="sky/tempera_rock",
     )
 
     return n_play, n_horiz, horiz_rel
