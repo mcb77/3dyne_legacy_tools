@@ -9,7 +9,7 @@
 	{ "STRING" "light/texture" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_artwork/textures/texture_material.hobj" }
 	{ "STRING" "project/base" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_artwork" }
 	{ "STRING" "tdb/tdb_name" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_artwork/textures/textures.tdb" }
-	{ "STRING" "tdb/art_path" "/home/mcb/devel/devel_3dyne_legacy/art/" }
+	{ "STRING" "tdb/art_path" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_revival/art/" }
 	{ "STRING" "tdb/creator" "mcb" }
 	{ "STRING" "tdb/texture_path" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_artwork/textures/" }
 	{ "STRING" "misc/default_pal" "/home/mcb/devel/devel_3dyne_legacy/3dyne_legacy_tools/quake21.pal" }
